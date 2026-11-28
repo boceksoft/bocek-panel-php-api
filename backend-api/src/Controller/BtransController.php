@@ -28,6 +28,13 @@ use ZipArchive;
  */
 final class BtransController extends Controller
 {
+    /**
+     * true: B sitesinin Btrans_SQL.asp / btrans.asp kuralları (sanal POS ve kanun7464 yok, LEFT JOIN kullanici,
+     * evkodu 'VT-'+id, komisyon = h.kazancorani, rezervasyon para birimi k.doviz, COLLATE DATABASE_DEFAULT).
+     * false: A sitesinin (Panel-kodlari) kuralları.
+     */
+    private const USE_SITE_B_RULES = true;
+
     /** @var bool|null */
     private $hasFnTemizle = null; 
 
@@ -305,7 +312,10 @@ final class BtransController extends Controller
         }
 
         // btrans.asp filtreleri: sanal_pos (gizlenecek POS'lar) ve gavel (belgeli/belgesiz)
-        $sqlEkVeri = $this->buildSanalPosFilter($sanalPos) . $sqlEkVeri . $this->buildGavelFilter($gavel);
+        // B sitesinde bu filtreler yok (kanun7464 join'i de yok).
+        if (!self::USE_SITE_B_RULES) {
+            $sqlEkVeri = $this->buildSanalPosFilter($sanalPos) . $sqlEkVeri . $this->buildGavelFilter($gavel);
+        }
 
         $company = $this->companySettings($pdo);
         $totalCount = $this->countPeriodRecords($pdo, $periodStart, $periodEnd, $sqlEkVeri);
@@ -886,6 +896,29 @@ final class BtransController extends Controller
 
         $evSahibiOdeme = "CONVERT(money, {$moneyOnOdeme}) - CONVERT(money, {$moneyTutar}) / 100 * h.kazancorani";
 
+        // A / B sitesi farkları
+        $b = self::USE_SITE_B_RULES;
+        $col = $b ? ' COLLATE DATABASE_DEFAULT' : '';
+        $userJoin = $b ? 'LEFT JOIN' : 'INNER JOIN';
+        $kanunJoin = $b ? '' : 'LEFT JOIN dbo.kanun7464 kanun ON kanun.homeId = h.id';
+        $virtualPosWhere = $b ? '' : 'AND (((NOT k.VirtualPosId = 1 AND NOT k.VirtualPosId = 2) AND k.odeme = 1) OR NOT k.odeme = 1)';
+        $gavelBelgeNoSelect = $b ? 'CAST(NULL AS nvarchar(50)) AS gavelBelgeNo' : 'kanun.gavelBelgeNo';
+        $odemeTarihiDefault = "ISNULL(ISNULL(REPLACE(k.btrans_odeme_tarihi, '-', ''), REPLACE(CONVERT(varchar(10), DATEADD(day, 1, ISNULL(TRY_CONVERT(date, k.rez_tarihi, 103), TRY_CONVERT(date, k.rez_tarihi))), 120), '-', '')), '10000101')";
+        $odemeTarihiSelect = $b
+            ? "CASE WHEN k.btrans_odeme_tarihi = '' THEN '19000101' ELSE {$odemeTarihiDefault} END"
+            : $odemeTarihiDefault;
+        $komisyonSelect = $b
+            ? "ISNULL(ISNULL(k.btrans_komisyon_orani, h.kazancorani), '0')"
+            : "ISNULL(ISNULL(k.btrans_komisyon_orani, CONVERT(int, (CONVERT(money, {$rawOnOdeme}) * 100) / NULLIF(CONVERT(money, {$rawTutar}), 0))), '0')";
+        // B: 1'den küçük tutar 0'a çekilmiyor
+        $evSahibiOdemeSelect = $b ? $evSahibiOdeme : "CASE WHEN ({$evSahibiOdeme}) < 1 THEN 0 ELSE {$evSahibiOdeme} END";
+        $domainSelect = $b ? 'g.domain' : "REPLACE(g.domain, 'web.', 'www.')";
+        $urlSelect = $b
+            ? "REPLACE(g.domain, '.10-40-1-23.bocek.com.tr', '') + '/' + h.url"
+            : "REPLACE(g.domain, 'web.', 'www.') + '/' + h.url";
+        $evKoduSelect = $b ? "'VT-' + CONVERT(nvarchar(20), h.id)" : 'h.evkodu';
+        $toplamTutarSelect = $b ? $cleanTutar : "REPLACE({$cleanTutar}, ',', '.')";
+
         // Eski sorguda ORDER BY yok; SQL Server kayıtları k.rez_tarihi aralık filtresi
         // nedeniyle giriş tarihine göre döndürüyor. Aynı sıra (ve aynı sayfa bölünmesi) için.
         $rezDate = "(CASE
@@ -900,15 +933,15 @@ final class BtransController extends Controller
         INNER JOIN dbo.genel g ON g.id = 1
         INNER JOIN dbo.homes h ON h.id = k.evid
         INNER JOIN dbo.dolu ON dolu.kayitid = k.id
-        INNER JOIN dbo.kullanici u ON u.id = h.evsahibi
+        {$userJoin} dbo.kullanici u ON u.id = h.evsahibi
         INNER JOIN dbo.destinations d ON d.id = h.emlak_bolgesi
         INNER JOIN dbo.destinations d2 ON d2.id = d.cat
         INNER JOIN dbo.destinations d3 ON d3.id = d2.cat
         LEFT JOIN dbo.destinations d4 ON d4.id = d3.cat
-        LEFT JOIN dbo.kanun7464 kanun ON kanun.homeId = h.id
+        {$kanunJoin}
         OUTER APPLY (SELECT TOP 1 * FROM dbo.hesaplar WHERE hesaplar.kullanici = h.evsahibi) AS he
         WHERE dolu.durum = 3
-          AND (((NOT k.VirtualPosId = 1 AND NOT k.VirtualPosId = 2) AND k.odeme = 1) OR NOT k.odeme = 1)
+          {$virtualPosWhere}
           AND (CASE
                 WHEN TRY_CONVERT(date, k.rez_tarihi, 103) IS NOT NULL THEN TRY_CONVERT(date, k.rez_tarihi, 103)
                 WHEN TRY_CONVERT(date, k.rez_tarihi, 104) IS NOT NULL THEN TRY_CONVERT(date, k.rez_tarihi, 104)
@@ -924,7 +957,7 @@ final class BtransController extends Controller
         }
 
         return "SELECT
-            kanun.gavelBelgeNo,
+            {$gavelBelgeNoSelect},
             CASE WHEN h.btrans_cadde = '' THEN NULL ELSE h.btrans_cadde END AS btrans_cadde,
             d.baslik AS btrans_sokak,
             CASE WHEN h.btrans_dis_kapi_no = '' THEN NULL ELSE h.btrans_dis_kapi_no END AS btrans_dis_kapi_no,
@@ -941,24 +974,24 @@ final class BtransController extends Controller
                  ELSE '10000101' END AS btrans_yapi_kayit_duzenleme_tarihi,
             k.site AS site,
             k.faturaseri AS faturaseri,
-            CASE WHEN LEN(k.btrans_odeme_yapan_iban_no) = 26
-                 THEN k.btrans_odeme_yapan_iban_no
-                 ELSE (SELECT TOP 1 REPLACE(iban_tl, ' ', '') FROM dbo.hesaplar WHERE kullanici = 0 ORDER BY id ASC)
+            CASE WHEN LEN(k.btrans_odeme_yapan_iban_no{$col}) = 26
+                 THEN k.btrans_odeme_yapan_iban_no{$col}
+                 ELSE (SELECT TOP 1 REPLACE(iban_tl{$col}, ' ', '') FROM dbo.hesaplar WHERE kullanici = 0 ORDER BY id ASC)
             END AS btrans_odeme_yapan_iban_no,
             ISNULL(k.btrans_odeme_bilgisi, '2') AS btrans_odeme_bilgisi,
-            ISNULL(ISNULL(REPLACE(k.btrans_odeme_tarihi, '-', ''), REPLACE(CONVERT(varchar(10), DATEADD(day, 1, ISNULL(TRY_CONVERT(date, k.rez_tarihi, 103), TRY_CONVERT(date, k.rez_tarihi))), 120), '-', '')), '10000101') AS btrans_odeme_tarihi,
-            ISNULL(ISNULL(k.btrans_komisyon_orani, CONVERT(int, (CONVERT(money, {$rawOnOdeme}) * 100) / NULLIF(CONVERT(money, {$rawTutar}), 0))), '0') AS btrans_komisyon_orani,
+            {$odemeTarihiSelect} AS btrans_odeme_tarihi,
+            {$komisyonSelect} AS btrans_komisyon_orani,
             REPLACE(ISNULL(ISNULL(k.btrans_odeme_tutari_kdv_dahil,
-                CASE WHEN ({$evSahibiOdeme}) < 1 THEN 0 ELSE {$evSahibiOdeme} END), '0'), ',', '.') AS btrans_odeme_tutari_kdv_dahil,
+                {$evSahibiOdemeSelect}), '0'), ',', '.') AS btrans_odeme_tutari_kdv_dahil,
             k.btrans_iban AS btrans_iban_id,
             h.evsahibi AS evsahibi_id,
             ISNULL(LEFT(REPLACE(
                 CASE
                     WHEN k.btrans_iban = '01' OR k.btrans_iban = '02'
-                    THEN ISNULL(REPLACE(UPPER(k.btrans_farkli_alici_iban), ' ', ''), '00000000000000000000000000')
+                    THEN ISNULL(REPLACE(UPPER(k.btrans_farkli_alici_iban{$col}), ' ', ''), '00000000000000000000000000')
                     ELSE
-                        CASE WHEN LEN(ISNULL((SELECT REPLACE(iban, ' ', '') FROM dbo.hesaplar WHERE hesaplar.id = k.btrans_iban), REPLACE(he.iban, ' ', ''))) >= 26
-                             THEN ISNULL((SELECT iban FROM dbo.hesaplar WHERE hesaplar.id = k.btrans_iban), REPLACE(he.iban, ' ', ''))
+                        CASE WHEN LEN(ISNULL((SELECT REPLACE(iban{$col}, ' ', '') FROM dbo.hesaplar WHERE hesaplar.id = k.btrans_iban), REPLACE(he.iban{$col}, ' ', ''))) >= 26
+                             THEN ISNULL((SELECT iban{$col} FROM dbo.hesaplar WHERE hesaplar.id = k.btrans_iban), REPLACE(he.iban{$col}, ' ', ''))
                              ELSE '00000000000000000000000000'
                         END
                 END, ' ', ''), 26), '00000000000000000000000000') AS btrans_iban_no,
@@ -974,7 +1007,7 @@ final class BtransController extends Controller
             k.btrans_guncelleme_tarihi,
             ISNULL(k.btrans_odeme_yontemi, '4') AS btrans_odeme_yontemi,
             ISNULL(CASE WHEN k.btrans_iban = '01' THEN '1' WHEN k.btrans_iban = '02' THEN '2' ELSE u.vkturu END, '1') AS vkturu,
-            CASE WHEN k.btrans_iban = '01' OR k.btrans_iban = '02' THEN k.btrans_farkli_alici_unvan ELSE u.vkUnvan END AS vkUnvan,
+            CASE WHEN k.btrans_iban = '01' OR k.btrans_iban = '02' THEN k.btrans_farkli_alici_unvan ELSE u.vkUnvan{$col} END AS vkUnvan,
             LEFT(REPLACE(ISNULL(CASE WHEN LEN(REPLACE(u.tc, ' ', '')) = 11 THEN REPLACE(u.tc, ' ', '') ELSE '00000000000' END, '00000000000'), ' ', ''), 11) AS tc,
             LEFT(REPLACE(ISNULL(CASE WHEN LEN(REPLACE(u.vkn, ' ', '')) = 10 THEN REPLACE(u.vkn, ' ', '') ELSE '0000000000' END, '0000000000'), ' ', ''), 10) AS vkn,
             k.id AS kid,
@@ -984,10 +1017,10 @@ final class BtransController extends Controller
             g.faturaVkn,
             g.faturaTitle,
             g.siteadi,
-            REPLACE(g.domain, 'web.', 'www.') AS domain,
+            {$domainSelect} AS domain,
             h.baslik AS evadi,
-            h.evkodu AS evkodu,
-            REPLACE(g.domain, 'web.', 'www.') + '/' + h.url AS url,
+            {$evKoduSelect} AS evkodu,
+            {$urlSelect} AS url,
             CASE WHEN LEN(CONVERT(nvarchar(30), h.enlem)) > 0 THEN CONVERT(nvarchar(30), h.enlem) ELSE '12.12345678' END AS enlem,
             CASE WHEN LEN(CONVERT(nvarchar(30), h.boylam)) > 0 THEN CONVERT(nvarchar(30), h.boylam) ELSE '12.12345678' END AS boylam,
             h.kazancorani,
@@ -996,19 +1029,19 @@ final class BtransController extends Controller
             REPLACE(k.gelecek_tarih, '-', '') AS gelecek_tarih,
             k.rez_tarihi AS rez_tarihi_format,
             k.gelecek_tarih AS gelecek_tarih_format,
-            REPLACE({$cleanTutar}, ',', '.') AS toplam_tutar,
+            {$toplamTutarSelect} AS toplam_tutar,
             UPPER(REPLACE(REPLACE(REPLACE(REPLACE(k.doviz, 'tl', 'TRY'), 'pound', 'GBP'), 'dolar', 'USD'), 'euro', 'EUR')) AS parabirimi,
             REPLACE(CONVERT(varchar(10), ISNULL(TRY_CONVERT(date, k.islem_tarihi, 103), TRY_CONVERT(date, k.islem_tarihi)), 120), '-', '') AS islem_tarihi,
             CONVERT(varchar(10), ISNULL(TRY_CONVERT(date, k.islem_tarihi, 103), TRY_CONVERT(date, k.islem_tarihi)), 120) AS islem_tarihi_format,
-            ISNULL((SELECT TOP 1 REPLACE(iban, N' ', '') FROM dbo.hesaplar WHERE kullanici = u.id), '00000000000000000000000000') AS iban,
+            ISNULL((SELECT TOP 1 REPLACE(iban{$col}, N' ', '') FROM dbo.hesaplar WHERE kullanici = u.id), '00000000000000000000000000') AS iban,
             ISNULL((SELECT TOP 1 REPLACE(iban_tl, N' ', '') FROM dbo.hesaplar WHERE kullanici = 0), '00000000000000000000000000') AS siteiban,
             {$cleanTutar} - ({$cleanTutar} * h.kazancorani) / 100 AS evsahibiodeme,
             ISNULL(CASE WHEN LEN(RIGHT(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(u.tel, NCHAR(160), ''), '(', ''), ')', ''), ' ', ''), '+90', ''), 10)) = 10
                         THEN RIGHT(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(u.tel, NCHAR(160), ''), '(', ''), ')', ''), ' ', ''), '+90', ''), 10)
                         ELSE '0000000000'
                    END, '0000000000') AS usertel,
-            CASE WHEN k.btrans_iban = '01' OR k.btrans_iban = '02' THEN k.btrans_farkli_alici_adi ELSE u.ad END AS evsahibiad,
-            CASE WHEN k.btrans_iban = '01' OR k.btrans_iban = '02' THEN k.btrans_farkli_alici_soyadi ELSE u.soyad END AS evsahibisoyad,
+            CASE WHEN k.btrans_iban = '01' OR k.btrans_iban = '02' THEN k.btrans_farkli_alici_adi ELSE u.ad{$col} END AS evsahibiad,
+            CASE WHEN k.btrans_iban = '01' OR k.btrans_iban = '02' THEN k.btrans_farkli_alici_soyadi ELSE u.soyad{$col} END AS evsahibisoyad,
             '' AS usermail" . $fromWhere . "
         ORDER BY {$rezDate} ASC, k.id ASC";
     }
@@ -1141,8 +1174,10 @@ final class BtransController extends Controller
             'rezervasyonBasTar' => $this->formatDate8($row['btrans_baslangic_tarihi'] ?? null),
             'rezervasyonBitTar' => $this->formatDate8($row['btrans_bitis_tarihi'] ?? null),
             'toplamTutar' => trim((string) ($row['toplam_tutar'] ?? '0')),
-            // btrans.asp her yerde btrans_para_birimi kullanıyor (k.doviz değil)
-            'paraBirimi' => trim((string) ($row['btrans_para_birimi'] ?? 'TRY')),
+            // A sitesi btrans_para_birimi, B sitesi k.doviz (parabirimi) kullanıyor
+            'paraBirimi' => self::USE_SITE_B_RULES
+                ? (trim((string) ($row['parabirimi'] ?? '')) ?: 'TRY')
+                : trim((string) ($row['btrans_para_birimi'] ?? 'TRY')),
             'doviz' => trim((string) ($row['parabirimi'] ?? '')),
             'odemeBilgisi' => trim((string) ($row['btrans_odeme_bilgisi'] ?? '2')),
             'odemeYontemi' => trim((string) ($row['btrans_odeme_yontemi'] ?? '4')),
