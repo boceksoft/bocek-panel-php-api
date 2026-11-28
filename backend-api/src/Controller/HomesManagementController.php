@@ -547,6 +547,34 @@ WHERE {$whereSql}
     }
 
     /**
+     * Villanin sira numarasini yazar: sadece bu villanin homes.siralama degeri degisir, digerlerine dokunulmaz
+     * (eski panel: siraya_diz.asp cat=emlak_sirala; bos deger 9999).
+     *   POST /backend-api/homes-management/sort  { "id": 123, "sort_order": 5 }
+     *
+     * @Post("sort")
+     */
+    public function sort(): void
+    {
+        $id = (int) $this->request->input('id', 0);
+        if ($id <= 0) {
+            throw new \App\Core\HttpException('Gecersiz villa ID', 'VALIDATION', 422);
+        }
+        $raw = trim((string) $this->request->input('sort_order', ''));
+        if ($raw !== '' && !preg_match('/^-?\d+$/', $raw)) {
+            throw new \App\Core\HttpException('Sıra numarası tam sayı olmalı.', 'VALIDATION', 422);
+        }
+        $sortOrder = $raw === '' ? 9999 : (int) $raw;
+
+        $stmt = $this->db->pdo()->prepare('UPDATE dbo.homes SET siralama = :s WHERE id = :id');
+        $stmt->execute([':s' => $sortOrder, ':id' => $id]);
+        if ($stmt->rowCount() === 0) {
+            throw new \App\Core\HttpException('Villa bulunamadi.', 'NOT_FOUND', 404);
+        }
+
+        $this->response->success(['id' => $id, 'sort_order' => $sortOrder]);
+    }
+
+    /**
      * Villayi siler: sadece homes tablosundaki ilgili satir (bagli tablolara dokunulmaz).
      *   POST /backend-api/homes-management/delete  { "id": 123 }
      *
