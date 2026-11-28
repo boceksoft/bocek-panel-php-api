@@ -33,7 +33,7 @@ final class HomesController extends Controller
      * @query villaadi string Villa adı / orijinal ad / ev kodu / gavel belge no araması
      * @query ozelliste int Sadece bu ozel listeye (CustomListHomes.ListId) eklenmis villalar
      * @query sadecebizde int 1: sadece homes.sadece_bizde = 1 villalar (Config'de Sadece Bizde secili ise)
-     * @query pasifler int 1: aktif olmayan villalar da gelir (sadece Ozel Listeler villa ekrani)
+     * @query pasifler int 1: aktif olmayan villalar da gelir, 2: sadece aktif olmayanlar (sadece Ozel Listeler villa ekrani)
      * @query indirim int 1: secilen tarihlerde indirimi olan villalar (sitede gosterilen indirimler)
      * @query mimicFrontend int 1: frontend kurallarını (gavel, izin süresi, min. gece kontrolü, alt bölge & alt kategori açılımı, havuz ısıtma & doluluk isAvailable kontrolü) uygular
      * @query availability string mimicFrontend=1 için müsaitlik filtresi (available: sadece müsait villalar, notavailable: sadece dolu villalar, boş/all: her ikisi)
@@ -178,8 +178,10 @@ final class HomesController extends Controller
         [$ksqlx, $ksql] = $this->kisasureliParts($hasDate, $kisasureli, $geceSql);
         $nettarihSql = $this->nettarihParcasi($hasDate, $netTarih, $minTL, $maxTL, $season, (int) $now->format('Y'), $siteId);
 
-        // pasifler=1: aktif olmayan villalar da gelir. Sadece Ozel Listeler villa ekrani gonderir; Teklif vb. etkilenmez.
-        $includeInactive = $this->p('pasifler') === '1';
+        // pasifler=1: aktif olmayan villalar da gelir; pasifler=2: sadece aktif olmayanlar.
+        // Sadece Ozel Listeler villa ekrani gonderir; Teklif vb. etkilenmez (varsayilan: sadece aktifler).
+        $includeInactive = in_array($this->p('pasifler'), ['1', '2'], true);
+        $onlyInactive = $this->p('pasifler') === '2';
 
         $inDate = $tarih1 ? $tarih1->format('Y-m-d') : '';
         $outDate = $tarih2 ? $tarih2->format('Y-m-d') : '';
@@ -236,7 +238,7 @@ final class HomesController extends Controller
 
         $sql = $this->buildSql(compact(
             'dbt', 'doviz', 'takvimSelect', 'hedefKur', 'ksqlx', 'ksql', 'nettarihSql',
-            'takvimCross', 'hasDate', 't1', 't2', 'dsql2', 'takvimWhere', 'includeInactive',
+            'takvimCross', 'hasDate', 't1', 't2', 'dsql2', 'takvimWhere', 'includeInactive', 'onlyInactive',
             'gun', 'kisasureli', 'availabilitySelect', 'evkoduSelect'
         ));
 
@@ -788,7 +790,7 @@ INNER JOIN destinations d1 ON d1.id = d2.cat
 INNER JOIN destinations d0 ON d0.id = d1.cat
 LEFT  JOIN destinations d ON d.id = d0.cat
 LEFT  JOIN kanun7464 kanun ON kanun.homeId = h.id
-WHERE " . (empty($c['includeInactive']) ? "h.aktif{$c['dbt']} = 1" : '1 = 1') . "
+WHERE " . (empty($c['includeInactive']) ? "h.aktif{$c['dbt']} = 1" : (empty($c['onlyInactive']) ? '1 = 1' : "ISNULL(h.aktif{$c['dbt']}, 0) <> 1")) . "
   AND d2.aktif = 1 AND d1.aktif = 1 AND t.aktif = 1
   AND fiyatlar_num.sqfiyat > 0
   AND rate_num.rate > 0

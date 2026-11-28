@@ -973,6 +973,17 @@ final class HomesManagementDetailCreateController extends Controller
         if (isset($existingColumns['url']) && !array_key_exists('url', $insertValues) && array_key_exists('baslik', $insertValues)) {
             $insertValues['url'] = $this->slugValue((string) $insertValues['baslik']);
         }
+        // Eski panelin bos birakmadigi kolonlar NULL kalmasin: klasik ASP siteleri (orn. vilbox) NULL'da villa sayfasinda
+        // 500 veriyordu. Eski panel gibi bos metin yazilir; oda_sayisi gelmediyse yatak odasi sayisi.
+        // evkodu bos metin: homes_code otomatik modu bos kodu yine doldurur.
+        foreach (['ust_url', 'harita', 'evkodu', 'fiyat_notu', 'canonical'] as $textColumn) {
+            if (isset($existingColumns[$textColumn]) && ($insertValues[$textColumn] ?? null) === null) {
+                $insertValues[$textColumn] = '';
+            }
+        }
+        if (isset($existingColumns['oda_sayisi']) && ($insertValues['oda_sayisi'] ?? null) === null) {
+            $insertValues['oda_sayisi'] = (int) ($insertValues['yatak_odasi'] ?? 0);
+        }
         if (isset($existingColumns['n_emlak_bolgesi']) && !array_key_exists('n_emlak_bolgesi', $insertValues) && array_key_exists('emlak_bolgesi', $insertValues)) {
             $insertValues['n_emlak_bolgesi'] = $insertValues['emlak_bolgesi'];
         }
