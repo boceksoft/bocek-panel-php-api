@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Controller;
 
 use App\Core\HttpException;
+use App\Support\Uploads;
 use PDO;
 
 final class DestinationsController extends Controller
@@ -13,7 +14,11 @@ final class DestinationsController extends Controller
         'baslik' => 'string', 'url' => 'string', 'cat' => 'int', 'siralama' => 'int',
         'aktif' => 'bit', 'vitrin' => 'bit', 'favori' => 'bit', 'icerik' => 'string',
         'canonical' => 'string', 'title' => 'string', 'keywords' => 'string', 'description' => 'string',
+        // Bolge gorseli (uploads/ altindaki dosya adi). Sadece config destinations_image_upload acikken yazilir.
+        'resim' => 'string',
     ];
+
+    private const IMAGE_TYPES = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp', 'image/gif' => 'gif'];
 
     /**
      * @Get
@@ -56,7 +61,12 @@ final class DestinationsController extends Controller
 
         $columns = implode(', ', array_map(function ($field) { return '[' . $field . ']'; }, $this->existingFields($pdo)));
         $rows = $pdo->query('SELECT id, ' . $columns . ' FROM dbo.destinations ORDER BY siralama, id')->fetchAll();
-        $this->response->success(['destinations' => $rows]);
+        $this->response->success([
+            'destinations' => $rows,
+            // Panel bolge gorseli alanini sadece imageUpload true ise gosterir.
+            'imageUpload' => $this->imageUploadEnabled($pdo),
+            'imageBase' => Uploads::cdnDomain() . '/uploads/',
+        ]);
     }
 
     /** @Post */
@@ -68,7 +78,7 @@ final class DestinationsController extends Controller
         }
         $values += ['cat' => 0, 'siralama' => 999, 'aktif' => 0, 'vitrin' => 0, 'favori' => 0];
         $pdo = $this->db->pdo();
-        $values = array_intersect_key($values, array_flip($this->existingFields($pdo)));
+        $values = $this->writableValues($pdo, $values);
         $pdo->beginTransaction();
         try {
             $this->validateParent($this->hierarchy($pdo), 0, $values['cat']);
@@ -91,7 +101,7 @@ final class DestinationsController extends Controller
         $values = $this->values();
         if ($values === []) throw new HttpException('Guncellenecek alan gereklidir.', 'VALIDATION', 422);
         $pdo = $this->db->pdo();
-        $values = array_intersect_key($values, array_flip($this->existingFields($pdo)));
+        $values = $this->writableValues($pdo, $values);
         if ($values === []) throw new HttpException('Guncellenecek alan gereklidir.', 'VALIDATION', 422);
         $pdo->beginTransaction();
         try {
@@ -166,6 +176,39 @@ final class DestinationsController extends Controller
             throw $e;
         }
         $this->response->success(['message' => 'Bolge tasindi']);
+    }
+
+    /**
+     * Bolge gorselini uploads/ kokune kaydeder ve dosya adini dondurur. Kayda (resim alani) bolge
+     * kaydedilirken yazilir. Config destinations_image_upload kapaliysa veya resim kolonu yoksa reddedilir.
+     * @Post("images/upload")
+     */
+    public function uploadImage(): void
+    {
+        if (!$this->imageUploadEnabled($this->db->pdo())) {
+            throw new HttpException('Bolge gorseli yukleme bu sitede kapali.', 'IMAGE_UPLOAD_DISABLED', 403);
+        }
+        $filename = Uploads::storeImage('image', self::IMAGE_TYPES);
+        $this->response->success([
+            'fileName' => $filename,
+            'url' => Uploads::cdnDomain() . '/uploads/' . rawurlencode($filename),
+        ], 201);
+    }
+
+    // Tabloda olmayan kolonlar ve (gorsel yukleme kapaliyken) resim yazilmaz.
+    private function writableValues(PDO $pdo, array $values): array
+    {
+        $values = array_intersect_key($values, array_flip($this->existingFields($pdo)));
+        if (empty($this->app['destinations_image_upload'])) unset($values['resim']);
+        if (isset($values['resim']) && (strpos($values['resim'], '..') !== false || mb_strlen($values['resim']) > 255)) {
+            throw new HttpException('Gecersiz gorsel adi.', 'VALIDATION', 422);
+        }
+        return $values;
+    }
+
+    private function imageUploadEnabled(PDO $pdo): bool
+    {
+        return !empty($this->app['destinations_image_upload']) && in_array('resim', $this->existingFields($pdo), true);
     }
 
     // Eski kurulumlarda destinations tablosunda olmayan kolonlar sorguyu bozmasin.

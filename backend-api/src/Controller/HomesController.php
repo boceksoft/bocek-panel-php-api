@@ -109,8 +109,15 @@ final class HomesController extends Controller
         }
         $doviz = in_array($dovizRaw, ['tl', 'dolar', 'euro', 'pound'], true) ? $dovizRaw : 'tl';
 
+        // Kur kaynagi: fiyat hesaplama (CalculateController) ile ayni -> Finance.RateDetail (son RateId, hedef: varsayilan
+        // para birimi / TL). Eski `rate` tablosu guncellenmedigi icin yalnizca Finance'ta kur yoksa yedek olarak kullanilir.
+        [$finRateId, $finCurrencyId] = $this->financeRate($pdo);
+
         $hedefKur = 1.0;
-        if ($doviz !== 'tl') {
+        $hedefKurFinance = $doviz !== 'tl' ? $this->financeBuy($pdo, $finRateId, $finCurrencyId, $doviz) : 0.0;
+        if ($hedefKurFinance > 0) {
+            $hedefKur = $hedefKurFinance;
+        } elseif ($doviz !== 'tl') {
             try {
                 $rateStmt = $pdo->prepare('SELECT rate FROM rate WHERE CurrencyName = ?');
                 $rateStmt->execute([$doviz]);
@@ -239,7 +246,7 @@ final class HomesController extends Controller
         $sql = $this->buildSql(compact(
             'dbt', 'doviz', 'takvimSelect', 'hedefKur', 'ksqlx', 'ksql', 'nettarihSql',
             'takvimCross', 'hasDate', 't1', 't2', 'dsql2', 'takvimWhere', 'includeInactive', 'onlyInactive',
-            'gun', 'kisasureli', 'availabilitySelect', 'evkoduSelect'
+            'gun', 'kisasureli', 'availabilitySelect', 'evkoduSelect', 'finRateId', 'finCurrencyId'
         ));
 
         // Dinamik WHERE
@@ -663,6 +670,21 @@ final class HomesController extends Controller
         $currencyRate = 'rate_num.rate';
         $price = '(fiyatlar_num.sqfiyat + ISNULL(cleaning_fee.val, 0))';
 
+        $finRateId = (int) ($c['finRateId'] ?? 0);
+        $finCurrencyId = (int) ($c['finCurrencyId'] ?? 0);
+        $finRateApply = $finRateId > 0 && $finCurrencyId > 0 ? "
+OUTER APPLY (
+    SELECT TOP 1 TRY_CONVERT(decimal(18, 6), NULLIF(CONVERT(varchar(64), RD.Buy), '')) AS Buy
+    FROM Finance.Currency FromC
+    INNER JOIN Finance.RateDetail RD ON RD.FromCurrencyId = FromC.CurrencyId
+        AND RD.ToCurrencyId = {$finCurrencyId}
+        AND RD.RateId = {$finRateId}
+    WHERE FromC.CurrencyName = h.doviz
+) AS fin_rate" : "
+CROSS APPLY (
+    SELECT CAST(NULL AS decimal(18, 6)) AS Buy
+) AS fin_rate";
+
         $hasDate = !empty($c['hasDate']);
         $kisasureli = !empty($c['kisasureli']);
         $gun = (int) ($c['gun'] ?? 0);
@@ -741,8 +763,8 @@ SELECT
         (CASE
             WHEN h.doviz = '{$c['doviz']}' THEN {$price}
             WHEN h.doviz = 'tl' THEN ({$price} / NULLIF({$c['hedefKur']}, 0))
-            WHEN '{$c['doviz']}' = 'tl' THEN ({$price} * (CASE WHEN {$homeRate} > 0 THEN {$homeRate} ELSE {$currencyRate} END))
-            ELSE ({$price} * (CASE WHEN {$homeRate} > 0 THEN {$homeRate} ELSE {$currencyRate} END) / NULLIF({$c['hedefKur']}, 0))
+            WHEN '{$c['doviz']}' = 'tl' THEN ({$price} * {$currencyRate})
+            ELSE ({$price} * {$currencyRate} / NULLIF({$c['hedefKur']}, 0))
         END), 0
     ) AS INT) AS fiyat, 
     {$c['ksqlx']}   
@@ -753,7 +775,18 @@ SELECT
     bosluklar.girisbosluk, bosluklar.cikisbosluk,
     h.emlak_tipi, h.kategori
 FROM homes AS h
-INNER JOIN rate ON rate.CurrencyName = h.doviz
+LEFT JOIN rate ON rate.CurrencyName = h.doviz
+{$finRateApply}
+CROSS APPLY (
+    -- Villanin dovizinden TL'ye kur: fiyat hesaplama ile ayni sira (Finance son kur -> villanin sabit kuru -> eski rate tablosu).
+    -- Liste fiyati, fiyat filtresi ve fiyata gore siralama hep bu kuru kullanir.
+    SELECT COALESCE(
+        NULLIF(fin_rate.Buy, 0),
+        CASE WHEN {$homeRate} > 0 THEN {$homeRate} END,
+        TRY_CONVERT(decimal(18, 6), NULLIF(CONVERT(varchar(64), rate.rate), '')),
+        CASE WHEN h.doviz = 'tl' THEN CAST(1 AS decimal(18, 6)) END
+    ) AS rate
+) AS rate_num
 {$c['ksql']}
 {$c['nettarihSql']}
 {$c['takvimCross']}
@@ -781,9 +814,6 @@ CROSS APPLY (
     SELECT TRY_CONVERT(decimal(18, 6), NULLIF(CONVERT(varchar(64), fiyatlar.sqfiyat), '')) AS sqfiyat
 ) AS fiyatlar_num
 {$cleaningCross}
-CROSS APPLY (
-    SELECT TRY_CONVERT(decimal(18, 6), NULLIF(CONVERT(varchar(64), rate.rate), '')) AS rate
-) AS rate_num
 INNER JOIN tip t ON t.id = h.emlak_tipi
 INNER JOIN destinations d2 ON d2.id = h.emlak_bolgesi
 INNER JOIN destinations d1 ON d1.id = d2.cat
@@ -908,7 +938,7 @@ WHERE " . (empty($c['includeInactive']) ? "h.aktif{$c['dbt']} = 1" : (empty($c['
 
         return "CROSS APPLY (
             SELECT TOP 1 * FROM dbo.musaitlik({$season}, {$season}, {$currentYear}, h.id, {$siteId})
-            WHERE TRY_CONVERT(decimal(18, 6), NULLIF(CONVERT(varchar(64), fiyat), '')) * TRY_CONVERT(decimal(18, 6), NULLIF(CONVERT(varchar(64), rate.rate), '')) BETWEEN {$minTL} AND {$maxForNet}
+            WHERE TRY_CONVERT(decimal(18, 6), NULLIF(CONVERT(varchar(64), fiyat), '')) * rate_num.rate BETWEEN {$minTL} AND {$maxForNet}
               AND (SELECT TOP 1 COUNT(dolu.id) FROM dolu
                   WHERE dolu.emlak = h.id AND dolu.durum = 3
                     AND ((DATEADD(day, -1, tarih2) BETWEEN dolu.tarih AND dolu.tarih2)
@@ -1428,5 +1458,52 @@ WHERE " . (empty($c['includeInactive']) ? "h.aktif{$c['dbt']} = 1" : (empty($c['
         }
 
         return $this->schemaCache[$cacheKey] = $exists;
+    }
+
+    /**
+     * Fiyat hesaplama (CalculateController) ile ayni kur kaynagi: son Finance.Rate ve varsayilan para birimi.
+     * Finance tablolari yoksa [0, 0] doner; o zaman eski `rate` tablosu kullanilir.
+     *
+     * @return array{0:int,1:int} [RateId, ToCurrencyId]
+     */
+    private function financeRate(PDO $pdo): array
+    {
+        if (!$this->tableExists($pdo, 'Finance.Rate') || !$this->tableExists($pdo, 'Finance.RateDetail')
+            || !$this->tableExists($pdo, 'Finance.Currency')) {
+            return [0, 0];
+        }
+        $currencyId = defined('DEFAULT_CURRENCY_ID') ? (int) constant('DEFAULT_CURRENCY_ID') : 1;
+        if (defined('RATE_ID')) {
+            return [(int) constant('RATE_ID'), $currencyId];
+        }
+        try {
+            $rateId = (int) $pdo->query('SELECT TOP 1 RateId FROM Finance.Rate ORDER BY RateId DESC')->fetchColumn();
+        } catch (\Throwable $e) {
+            $rateId = 0;
+        }
+
+        return [$rateId, $rateId > 0 ? $currencyId : 0];
+    }
+
+    /** Finance'taki son kurla 1 birim $currencyName'in varsayilan para birimi (TL) karsiligi; yoksa 0. */
+    private function financeBuy(PDO $pdo, int $rateId, int $toCurrencyId, string $currencyName): float
+    {
+        if ($rateId <= 0 || $toCurrencyId <= 0) {
+            return 0.0;
+        }
+        try {
+            $stmt = $pdo->prepare(
+                'SELECT TOP 1 RD.Buy FROM Finance.Currency FromC
+                 INNER JOIN Finance.RateDetail RD ON RD.FromCurrencyId = FromC.CurrencyId
+                    AND RD.ToCurrencyId = :to AND RD.RateId = :rid
+                 WHERE FromC.CurrencyName = :name'
+            );
+            $stmt->execute([':to' => $toCurrencyId, ':rid' => $rateId, ':name' => $currencyName]);
+            $buy = $stmt->fetchColumn();
+
+            return $buy !== false ? (float) $buy : 0.0;
+        } catch (\Throwable $e) {
+            return 0.0;
+        }
     }
 }

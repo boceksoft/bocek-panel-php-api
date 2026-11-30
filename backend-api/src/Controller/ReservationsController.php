@@ -281,8 +281,9 @@ final class ReservationsController extends Controller
             // Villa adresi: Turizm belgesindeki adres (kanun7464.gavelAdres); kolon yoksa bos
             $this->columnExists($pdo, 'dbo', 'kanun7464', 'gavelAdres')
                 ? "ISNULL(LTRIM(RTRIM(CONVERT(nvarchar(1000), kanun7464.gavelAdres))), N'')"
-                : "N''"
-        );
+                : "N''",
+            $this->financeSql($pdo)
+        ); 
 
         // Çalıştır
         \App\Support\ServerTiming::add('prep', $requestStartedAt);
@@ -563,7 +564,8 @@ final class ReservationsController extends Controller
         string $villaCodeSql = "N''",
         string $villaRealNameSql = 'homes.baslik',
         string $bookableDirectlySql = '0',
-        string $villaAddressSql = "N''"
+        string $villaAddressSql = "N''",
+        array $financeSql = ['select' => '', 'join' => '']
     ): string
     {
         // dolu.durum API koduna çevrilir (siteye özel silinme kodu -> 5).
@@ -689,7 +691,7 @@ $acentaSelectSql
     ISNULL(kanun7464.gavel, 0) AS gavel,
     CASE WHEN ISNULL(kanun7464.belgeSuresiTipi, 1) = 2 AND ISNULL(kanun7464.gavel, 0) = 0 THEN 1 ELSE 0 END AS ozelden_al,
     {$bookableDirectlySql} AS bookable_directly,
-    {$villaAddressSql} AS villa_adres
+    {$villaAddressSql} AS villa_adres{$financeSql['select']}
 FROM kayitlar
 CROSS APPLY (
     SELECT
@@ -735,6 +737,7 @@ LEFT  JOIN kanun7464 ON kanun7464.homeId = homes.id
 INNER JOIN dolu ON dolu.kayitid = kayitlar.id
 LEFT  JOIN satis_kanallari sk ON sk.id = kayitlar.satis_kanallari_id
 $acentaJoinSql
+{$financeSql['join']}
 $whereSql
 $orderSql
 ";
@@ -837,6 +840,7 @@ INNER JOIN dolu ON dolu.kayitid = kayitlar.id
             'toplam_tutar', 'on_odeme', 'kalan', 'odeme_tutari', 'kalan_tutar',
             'maliyet', 'temizlik',
             'toplam_tutar_tl', 'odeme_tutari_tl', 'kalan_tutar_tl', 'kar_tl',
+            'kar_hesap_tl', 'indirim_tutari_tl', 'evsahibi_odeme_tl',
             'maliyet_tl', 'temizlik_tl', 'ev_depozito',
             'acenta_rez_toplam_tutar', 'acenta_rez_komisyon',
         ];
@@ -1173,6 +1177,40 @@ INNER JOIN dolu ON dolu.kayitid = kayitlar.id
         $parsed = filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
 
         return $parsed === null ? $default : $parsed;
+    }
+
+    /**
+     * Liste kolonlari Kar / Indirim Tutari / Ev Sahibine Odenecek: sadece kayitlar_odeme'deki kayitli degerler, hesap
+     * yapilmaz (tutarAktar trigger'i doldurur; Raporlar rezervasyon listesi de bunlari okur).
+     *   kar: kazanc_tutari
+     *   indirim: indirim_site + indirim_evsahibi
+     *   ev sahibine odenecek: evsahibi_kalan
+     * TL'ye kayitlar_odeme'nin kendi doviz / kur'u ile cevrilir. Satir ya da tablo yoksa alanlar null (listede "-").
+     *
+     * @return array{select:string,join:string}
+     */
+    private function financeSql(PDO $pdo): array
+    {
+        $hasKo = (bool) $pdo->query("SELECT CASE WHEN OBJECT_ID('dbo.kayitlar_odeme', 'U') IS NULL THEN 0 ELSE 1 END")->fetchColumn();
+        if (!$hasKo) {
+            return [
+                'select' => ",
+    CAST(NULL AS float) AS kar_hesap_tl,
+    CAST(NULL AS float) AS indirim_tutari_tl,
+    CAST(NULL AS float) AS evsahibi_odeme_tl",
+                'join' => '',
+            ];
+        }
+        $kur = "CASE WHEN ISNULL(ko.doviz, N'tl') = N'tl' THEN 1 ELSE ISNULL(NULLIF(TRY_CONVERT(float, ko.kur), 0), 1) END";
+
+        return [
+            'select' => ",
+    TRY_CONVERT(float, ko.kazanc_tutari) * {$kur} AS kar_hesap_tl,
+    (ISNULL(TRY_CONVERT(float, ko.indirim_site), 0) + ISNULL(TRY_CONVERT(float, ko.indirim_evsahibi), 0))
+        * (CASE WHEN ko.kayitid IS NULL THEN NULL ELSE 1 END) * {$kur} AS indirim_tutari_tl,
+    TRY_CONVERT(float, ko.evsahibi_kalan) * {$kur} AS evsahibi_odeme_tl",
+            'join' => 'LEFT  JOIN dbo.kayitlar_odeme ko ON ko.kayitid = kayitlar.id',
+        ];
     }
 
     private function columnExists(PDO $pdo, string $schema, string $table, string $column): bool
