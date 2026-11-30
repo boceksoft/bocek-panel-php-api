@@ -153,6 +153,11 @@ return [
     // 'GavelBelgeSureli': 0 suresiz, 1 sureli. Villa Kiralama > Config ekranindan degistirilir.
     'gavel_duration_column' => 'belgeSuresiTipi',
 
+    // BTRANS taşınmaz kodu öneki (XML <siteKodu>, liste ve Excel'deki "Taşınmazın Sitedeki Kodu").
+    // Kod = önek + '-' + homes.id  (örn. 'EK' -> 'EK-123'). Yalnızca harf, rakam, '_' ve '-' kullanılır.
+    // Siteye göre app.local.php içinde ya da Config ekranından değiştirilir.
+    'btrans_property_code_prefix' => 'XX',
+
     // Ozel listelerin (CustomList) sayfasinin acildigi sayfalar.cat degeri (eski panel CustomListAdd).
     // Panel site 3 icin 436, digerleri icin 391 kullanir; farkli sitede app.local.php icinde override edilir.
     'custom_list_page_category' => 391,
@@ -542,6 +547,7 @@ return [
         'reservation_discount' => 'array',
         'reservation_mail' => 'array',
         'gavel_duration_column' => 'string',
+        'btrans_property_code_prefix' => 'string',
     ],
 
     // DB bilgileri ($config['db']) ve Domain sabitinin geldiaği,

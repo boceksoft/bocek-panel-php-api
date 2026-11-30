@@ -30,7 +30,7 @@ final class BtransController extends Controller
 {
     /**
      * true: B sitesinin Btrans_SQL.asp / btrans.asp kuralları (sanal POS ve kanun7464 yok, LEFT JOIN kullanici,
-     * evkodu 'VT-'+id, komisyon = h.kazancorani, rezervasyon para birimi k.doviz, COLLATE DATABASE_DEFAULT).
+     * evkodu = btrans_property_code_prefix + '-' + id, komisyon = h.kazancorani, rezervasyon para birimi k.doviz, COLLATE DATABASE_DEFAULT).
      * false: A sitesinin (Panel-kodlari) kuralları.
      */
     private const USE_SITE_B_RULES = true;
@@ -421,6 +421,11 @@ final class BtransController extends Controller
             ?? ''));
 
         $selectedIds = $this->request->input('selectedIds') ?? $this->request->query('selectedIds');
+        // Boş dosya (işlem yok bildirimi): emptyFile=true ya da selectedIds açıkça boş dizi ([]).
+        // XML'de <islemsayisi>0</islemsayisi> + <islemyok>1</islemyok> üretilir.
+        $emptyFileInput = $this->request->input('emptyFile') ?? $this->request->query('emptyFile');
+        $isEmptyFile = filter_var($emptyFileInput, FILTER_VALIDATE_BOOLEAN)
+            || (is_array($selectedIds) && $selectedIds === []);
         $originalProcessInput = $this->request->input('originalProcessCount')
             ?? $this->request->input('OriginalProccess')
             ?? $this->request->query('originalProcessCount')
@@ -465,7 +470,10 @@ final class BtransController extends Controller
             }
         }
 
-        if (!empty($idList)) {
+        if ($isEmptyFile) {
+            // Hiçbir kayıt alınmaz; SqlEkVeri olarak saklandığı için Excel de boş üretilir.
+            $sqlEkVeri = ' and 1=0';
+        } elseif (!empty($idList)) {
             $sqlEkVeri = ' and k.id in(' . implode(',', $idList) . ')';
         }
 
@@ -494,7 +502,8 @@ final class BtransController extends Controller
             }
         }
 
-        $isEdit = ($processCount === $originalProcessCount && empty($sqlEkVeri)) ? 0 : 1;
+        // btrans.asp: isEdit = (dosyadaki işlem sayısı <> OriginalProccess). Tüm kayıtlar seçiliyse "Orjinal".
+        $isEdit = ($processCount === $originalProcessCount) ? 0 : 1;
 
         // Son dosya no (dosyano)
         $lastIdStmt = $pdo->query('SELECT ISNULL(MAX(id), 0) FROM dbo.btrans');
@@ -916,7 +925,9 @@ final class BtransController extends Controller
         $urlSelect = $b
             ? "REPLACE(g.domain, '.10-40-1-23.bocek.com.tr', '') + '/' + h.url"
             : "REPLACE(g.domain, 'web.', 'www.') + '/' + h.url";
-        $evKoduSelect = $b ? "'VT-' + CONVERT(nvarchar(20), h.id)" : 'h.evkodu';
+        $evKoduSelect = $b
+            ? "N'" . $this->propertyCodePrefix() . "-' + CONVERT(nvarchar(20), h.id)"
+            : 'h.evkodu';
         $toplamTutarSelect = $b ? $cleanTutar : "REPLACE({$cleanTutar}, ',', '.')";
 
         // Eski sorguda ORDER BY yok; SQL Server kayıtları k.rez_tarihi aralık filtresi
@@ -1044,6 +1055,16 @@ final class BtransController extends Controller
             CASE WHEN k.btrans_iban = '01' OR k.btrans_iban = '02' THEN k.btrans_farkli_alici_soyadi ELSE u.soyad{$col} END AS evsahibisoyad,
             '' AS usermail" . $fromWhere . "
         ORDER BY {$rezDate} ASC, k.id ASC";
+    }
+
+    /**
+     * Taşınmaz kodu öneki (config: btrans_property_code_prefix, varsayılan 'XX').
+     * SQL'e literal olarak girdiği için yalnızca harf, rakam, '_' ve '-' bırakılır.
+     */
+    private function propertyCodePrefix(): string
+    {
+        $prefix = preg_replace('/[^A-Za-z0-9_-]/', '', (string) ($this->app['btrans_property_code_prefix'] ?? ''));
+        return $prefix !== '' ? $prefix : 'XX';
     }
 
     /**
