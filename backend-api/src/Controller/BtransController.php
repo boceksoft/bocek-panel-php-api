@@ -1200,6 +1200,34 @@ final class BtransController extends Controller
     }
 
     /**
+     * Bölge (destinations.baslik) adından "Kiralık" ve "Villa" kelimelerini çıkarır
+     * (örn. "Kalkan Kiralık Villa" -> "Kalkan"). Büyük/küçük harf ve Türkçe i/ı farkı gözetilmez;
+     * "Villalar", "Villaları" gibi çoğul halleri de silinir. Kelime içindeki geçişlere dokunmaz ("Villaköy" kalır).
+     */
+    private function cleanDestinationTitle($value): string
+    {
+        $text = trim((string) $value);
+        if ($text === '') {
+            return '';
+        }
+
+        $cleaned = preg_replace(
+            '/(?<!\p{L})(?:k[iıİI]ral[iıİI]k|v[iıİI]lla(?:lar(?:[iıİI])?)?)(?!\p{L})/iu',
+            '',
+            $text
+        );
+        if ($cleaned === null) {
+            return $text;
+        }
+
+        // Kalan boşlukları ve uçta kalan ayraçları (&, -, /, ,) temizle.
+        $cleaned = preg_replace('/\s+/u', ' ', $cleaned);
+        $cleaned = trim((string) $cleaned, " \t\n\r\0\x0B&-/,");
+
+        return $cleaned !== '' ? $cleaned : $text;
+    }
+
+    /**
      * Veritabanı satırını temiz formatlı diziye çevirir.
      */
     private function formatRecordRow(array $row): array
@@ -1218,9 +1246,9 @@ final class BtransController extends Controller
             'ulke' => 'Türkiye',
             'ilKod' => trim((string) ($row['ilkod'] ?? '')),
             'ilceKod' => trim((string) ($row['ilcekod'] ?? '')),
-            'mahalle' => trim((string) ($row['bolgebaslik'] ?? '')),
+            'mahalle' => $this->cleanDestinationTitle($row['bolgebaslik'] ?? ''),
             'cadde' => trim((string) ($row['btrans_cadde'] ?? '')),
-            'sokak' => trim((string) ($row['btrans_sokak'] ?? '')),
+            'sokak' => $this->cleanDestinationTitle($row['btrans_sokak'] ?? ''),
             'disKapiNo' => trim((string) ($row['btrans_dis_kapi_no'] ?? '')),
             'icKapiNo' => trim((string) ($row['btrans_ic_kapi_no'] ?? '')),
             'imarPlaniIcinde' => trim((string) ($row['btrans_imar_plani_icinde'] ?? '')),
