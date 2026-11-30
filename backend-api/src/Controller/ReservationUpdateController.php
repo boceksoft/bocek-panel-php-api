@@ -89,6 +89,7 @@ final class ReservationUpdateController extends Controller
      * @body tur int 1 Ön ödeme, 2 Tamamı
      * @body odeme int Ödeme şekli 1-6
      * @body virtualPosId int Sanal POS (boş/0 = yok)
+     * @body raporNot string Rapor notu (kayitlar.raporNot; ör. Western'i teslim alan kişi; boş = sil)
      * @body bankaId int Havale banka hesabı (kayitlar.banka = hesaplar.id; boş/0 = seçilmemiş; WhatsApp / SMS'te tek hesap bu olur)
      * @body taksit bool Taksite izin ver (kayitlar.taksit)
      * @body taksitliVirtualPosId int Taksitli POS (kayitlar.InstallmentVirtualPosId; 0 = Otomatik, tüm bankalar)
@@ -211,6 +212,11 @@ final class ReservationUpdateController extends Controller
             }
             $set['odeme'] = $method;
             $labels['odeme'] = 'Ödeme şekli';
+        }
+        if (array_key_exists('raporNot', $body) && isset($kayitlar['rapornot'])) {
+            $reportNote = $this->fit($kayitlar, 'rapornot', $this->text($body['raporNot']), 'Rapor notu');
+            $set[$kayitlar['rapornot']['name']] = $reportNote === '' ? null : $reportNote;
+            $labels[$kayitlar['rapornot']['name']] = 'Rapor notu';
         }
         if (array_key_exists('virtualPosId', $body) && isset($kayitlar['virtualposid'])) {
             $pos = (int) $body['virtualPosId'];
