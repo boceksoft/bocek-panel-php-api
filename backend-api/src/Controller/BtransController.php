@@ -30,7 +30,7 @@ final class BtransController extends Controller
 {
     /**
      * true: B sitesinin Btrans_SQL.asp / btrans.asp kuralları (sanal POS ve kanun7464 yok, LEFT JOIN kullanici,
-     * evkodu = btrans_property_code_prefix + '-' + id, komisyon = h.kazancorani, rezervasyon para birimi k.doviz, COLLATE DATABASE_DEFAULT).
+     * evkodu = btrans_property_code_prefix + '-' + id (önek boşsa yalnızca id), komisyon = h.kazancorani, rezervasyon para birimi k.doviz, COLLATE DATABASE_DEFAULT).
      * false: A sitesinin (Panel-kodlari) kuralları.
      */
     private const USE_SITE_B_RULES = true;
@@ -966,7 +966,9 @@ final class BtransController extends Controller
             ? "REPLACE(g.domain, '.10-40-1-23.bocek.com.tr', '') + '/' + h.url"
             : "REPLACE(g.domain, 'web.', 'www.') + '/' + h.url";
         $evKoduSelect = $b
-            ? "N'" . $this->propertyCodePrefix() . "-' + CONVERT(nvarchar(20), h.id)"
+            ? ($this->propertyCodePrefix() !== ''
+                ? "N'" . $this->propertyCodePrefix() . "-' + CONVERT(nvarchar(20), h.id)"
+                : 'CONVERT(nvarchar(20), h.id)')
             : 'h.evkodu';
         $toplamTutarSelect = $b ? $cleanTutar : "REPLACE({$cleanTutar}, ',', '.')";
 
@@ -1098,13 +1100,12 @@ final class BtransController extends Controller
     }
 
     /**
-     * Taşınmaz kodu öneki (config: btrans_property_code_prefix, varsayılan 'XX').
+     * Taşınmaz kodu öneki (config: btrans_property_code_prefix). Boşsa önek kullanılmaz, kod yalnızca h.id olur.
      * SQL'e literal olarak girdiği için yalnızca harf, rakam, '_' ve '-' bırakılır.
      */
     private function propertyCodePrefix(): string
     {
-        $prefix = preg_replace('/[^A-Za-z0-9_-]/', '', (string) ($this->app['btrans_property_code_prefix'] ?? ''));
-        return $prefix !== '' ? $prefix : 'XX';
+        return (string) preg_replace('/[^A-Za-z0-9_-]/', '', (string) ($this->app['btrans_property_code_prefix'] ?? ''));
     }
 
     /**

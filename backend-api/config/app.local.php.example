@@ -143,7 +143,7 @@ return [
     // Belge süre tipi GavelBelgeSureli kolonunda (0 süresiz, 1 süreli) tutuluyorsa:
     // 'gavel_duration_column' => 'GavelBelgeSureli',
 
-    // BTRANS taşınmaz kodu öneki (kod = önek + '-' + homes.id). Varsayılan 'XX'.
+    // BTRANS taşınmaz kodu öneki (kod = önek + '-' + homes.id). Boşsa önek yok, kod yalnızca homes.id.
     // 'btrans_property_code_prefix' => 'EK',
 
     // Bu sitede farklı IP kısıtı gerekiyorsa override et.
