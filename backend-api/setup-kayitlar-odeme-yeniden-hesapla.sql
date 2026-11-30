@@ -79,12 +79,24 @@ WHERE (@sadeceKayitId IS NULL OR k.id = @sadeceKayitId);';
 
 SET @sql = REPLACE(@sql, N'{{FLAG}}', CASE WHEN COL_LENGTH(N'[dbo].[kayitlar]', N'indirimevsahibi') IS NOT NULL
     THEN N'k.indirimevsahibi' ELSE N'NULL' END);
-SET @sql = REPLACE(@sql, N'{{SPLIT_SITE}}', CASE WHEN COL_LENGTH(N'[dbo].[kayitlar]', N'sitesahibi_indirimi') IS NOT NULL
-    THEN N'dbo.fnTemizle(CONVERT(nvarchar(50), k.sitesahibi_indirimi))' ELSE N'NULL' END);
-SET @sql = REPLACE(@sql, N'{{SPLIT_OWNER}}', CASE WHEN COL_LENGTH(N'[dbo].[kayitlar]', N'evsahibi_indirimi') IS NOT NULL
-    THEN N'dbo.fnTemizle(CONVERT(nvarchar(50), k.evsahibi_indirimi))' ELSE N'NULL' END);
-SET @sql = REPLACE(@sql, N'{{SPLIT_HAKEDIS}}', CASE WHEN COL_LENGTH(N'[dbo].[kayitlar]', N'evsahibi_hakedis') IS NOT NULL
-    THEN N'dbo.fnTemizle(CONVERT(nvarchar(50), k.evsahibi_hakedis))' ELSE N'NULL' END);
+/* Ayrik tutarlar: kolon sayisal (money) ise ondaliksiz tam sayi metni verilir. Eskiden money -> '1980.00' -> fnTemizle
+   (bazi sitelerde noktayi siler) -> 198000 oluyordu; toplam indirime esit cikmadigi icin bolusum yok sayilip indirimin
+   tamami firmaya yaziliyordu (villavillam #99344, 30.11.2026). Metin kolonlarda eski temizleme. */
+SET @sql = REPLACE(@sql, N'{{SPLIT_SITE}}', CASE WHEN COL_LENGTH(N'[dbo].[kayitlar]', N'sitesahibi_indirimi') IS NULL THEN N'NULL'
+        WHEN (SELECT TYPE_NAME(c.system_type_id) FROM sys.columns c WHERE c.object_id = OBJECT_ID(N'[dbo].[kayitlar]') AND c.name = N'sitesahibi_indirimi')
+             IN (N'money', N'smallmoney', N'decimal', N'numeric', N'float', N'real', N'int', N'bigint', N'smallint')
+        THEN N'CONVERT(nvarchar(50), CONVERT(bigint, ROUND(k.sitesahibi_indirimi, 0)))'
+        ELSE N'dbo.fnTemizle(CONVERT(nvarchar(50), k.sitesahibi_indirimi))' END);
+SET @sql = REPLACE(@sql, N'{{SPLIT_OWNER}}', CASE WHEN COL_LENGTH(N'[dbo].[kayitlar]', N'evsahibi_indirimi') IS NULL THEN N'NULL'
+        WHEN (SELECT TYPE_NAME(c.system_type_id) FROM sys.columns c WHERE c.object_id = OBJECT_ID(N'[dbo].[kayitlar]') AND c.name = N'evsahibi_indirimi')
+             IN (N'money', N'smallmoney', N'decimal', N'numeric', N'float', N'real', N'int', N'bigint', N'smallint')
+        THEN N'CONVERT(nvarchar(50), CONVERT(bigint, ROUND(k.evsahibi_indirimi, 0)))'
+        ELSE N'dbo.fnTemizle(CONVERT(nvarchar(50), k.evsahibi_indirimi))' END);
+SET @sql = REPLACE(@sql, N'{{SPLIT_HAKEDIS}}', CASE WHEN COL_LENGTH(N'[dbo].[kayitlar]', N'evsahibi_hakedis') IS NULL THEN N'NULL'
+        WHEN (SELECT TYPE_NAME(c.system_type_id) FROM sys.columns c WHERE c.object_id = OBJECT_ID(N'[dbo].[kayitlar]') AND c.name = N'evsahibi_hakedis')
+             IN (N'money', N'smallmoney', N'decimal', N'numeric', N'float', N'real', N'int', N'bigint', N'smallint')
+        THEN N'CONVERT(nvarchar(50), CONVERT(bigint, ROUND(k.evsahibi_hakedis, 0)))'
+        ELSE N'dbo.fnTemizle(CONVERT(nvarchar(50), k.evsahibi_hakedis))' END);
 
 EXEC sp_executesql @sql, N'@sadeceKayitId int', @sadeceKayitId = @sadeceKayitId;
 

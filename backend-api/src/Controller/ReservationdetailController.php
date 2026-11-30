@@ -1727,6 +1727,15 @@ final class ReservationdetailController extends Controller
                 ],
                 // Rezervasyona seçilmiş banka hesabı (kayitlar.banka = hesaplar.id; 0 = seçilmemiş).
                 'bankaId' => (int) ($reservation['banka'] ?? 0),
+                // Rapor notu (kayitlar.raporNot; ödeme raporundaki not, Western'de teslim alan kişi). Kolon yoksa null.
+                'raporNot' => (function () use ($reservation): ?string {
+                    foreach ($reservation as $key => $value) {
+                        if (strtolower((string) $key) === 'rapornot') {
+                            return trim((string) ($value ?? ''));
+                        }
+                    }
+                    return null;
+                })(),
                 'paraBirimi' => $this->firstValueFrom([$reservation], ['btrans_para_birimi', 'doviz']),
                 'toplamUcret' => $this->moneyValue($this->firstValueFrom([$reservation], ['toplam_tutar'])),
                 'onOdeme' => $this->moneyValue($this->firstValueFrom([$reservation], ['on_odeme'])),

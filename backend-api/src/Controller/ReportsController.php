@@ -4468,14 +4468,17 @@ WHERE k.odeme = {$paymentType}
         $paymentTypes = [];
         if ($paymentTypeRaw !== null && $paymentTypeRaw !== '' && $paymentTypeRaw !== 'all') {
             $rawItems = is_array($paymentTypeRaw) ? $paymentTypeRaw : explode(',', (string) $paymentTypeRaw);
+            // kayitlar.odeme: 1 Kart, 2 Havale, 3 Western, 4 Sanal Kart, 5 Sanal Havale, 6 Nakit.
             foreach ($rawItems as $item) {
                 $itemStr = strtolower(trim((string) $item));
-                if ($itemStr === '1' || $itemStr === 'credit_card' || $itemStr === 'kredi_karti' || $itemStr === 'card') {
-                    $paymentTypes[] = 1;
-                } elseif ($itemStr === '2' || $itemStr === 'transfer' || $itemStr === 'havale' || $itemStr === 'eft') {
-                    $paymentTypes[] = 2;
-                } elseif ($itemStr === '3' || $itemStr === 'cash' || $itemStr === 'nakit') {
+                if (in_array($itemStr, ['1', '4', 'credit_card', 'kredi_karti', 'card'], true)) {
+                    array_push($paymentTypes, 1, 4);
+                } elseif (in_array($itemStr, ['2', '5', 'transfer', 'havale', 'eft'], true)) {
+                    array_push($paymentTypes, 2, 5);
+                } elseif (in_array($itemStr, ['3', 'western'], true)) {
                     $paymentTypes[] = 3;
+                } elseif (in_array($itemStr, ['6', 'cash', 'nakit'], true)) {
+                    $paymentTypes[] = 6;
                 }
             }
             $paymentTypes = array_values(array_unique($paymentTypes));
@@ -4710,12 +4713,16 @@ WHERE k.odeme = {$paymentType}
         $hasVirtualPos = $this->hasVirtualPosTable($pdo);
         // Siteye gore olmayabilen kayitlar kolonlari (yoksa NULL): garantivillam'da odendi yok.
         $kc = [];
-        foreach (['banka', 'odendi', 'oznot', 'eskifiyat', 'kar', 'kazancorani', 'indirimevsahibi', 'tur', 'temizlik'] as $col) {
+        foreach (['banka', 'odendi', 'oznot', 'eskifiyat', 'kar', 'kazancorani', 'indirimevsahibi', 'tur', 'temizlik', 'VirtualPosId', 'odeme_notu'] as $col) {
             $kc[$col] = $this->kayitlarColumnSql($pdo, $col);
         }
-        $posJoin = $hasVirtualPos && $kc['banka'] !== 'NULL' ? 'LEFT JOIN [Finance].[VirtualPos] vp ON vp.Id = TRY_CONVERT(int, k.banka)' : '';
-        $hasVirtualPos = $posJoin !== '';
-        $posSelect = $hasVirtualPos ? 'vp.Name AS pos_banka_name' : 'NULL AS pos_banka_name';
+        // Kart ödemesinde POS: kayitlar.VirtualPosId -> Finance.VirtualPos; havalede hesap: kayitlar.banka -> hesaplar.id.
+        $posJoin = $hasVirtualPos && $kc['VirtualPosId'] !== 'NULL'
+            ? 'LEFT JOIN [Finance].[VirtualPos] vp ON vp.Id = TRY_CONVERT(int, k.VirtualPosId)' : '';
+        $posSelect = $posJoin !== '' ? 'vp.Name AS pos_name' : 'NULL AS pos_name';
+        $hasHesaplar = $kc['banka'] !== 'NULL' && $this->hasTable($pdo, 'hesaplar') && $this->hasColumn($pdo, 'hesaplar', 'banka');
+        $hesapJoin = $hasHesaplar ? 'LEFT JOIN dbo.hesaplar bh ON bh.id = TRY_CONVERT(int, k.banka)' : '';
+        $hesapSelect = $hasHesaplar ? 'bh.banka AS havale_banka_name' : 'NULL AS havale_banka_name';
 
         // kayitlar_odeme join
         $hasKo = $this->hasTable($pdo, 'kayitlar_odeme');
@@ -4766,6 +4773,8 @@ WHERE k.odeme = {$paymentType}
                 CONVERT(varchar(10), COALESCE(TRY_CONVERT(date, k.gelecek_tarih, 104), TRY_CONVERT(date, k.gelecek_tarih, 103), TRY_CONVERT(date, k.gelecek_tarih, 120), TRY_CONVERT(date, k.gelecek_tarih)), 23) AS cikis_tarihi_iso,
                 {$kc['banka']} AS kayit_banka,
                 {$posSelect},
+                {$hesapSelect},
+                {$kc['odeme_notu']} AS odeme_notu,
                 {$siteSelect},
                 k.odeme,
                 {$kc['odendi']} AS kayit_odendi,
@@ -4789,7 +4798,7 @@ WHERE k.odeme = {$paymentType}
 
         return [
             'select' => $select,
-            'joins' => implode("\n", array_filter([$siteJoin, $homesJoin, $posJoin, $safeStatusJoin, $koJoin])),
+            'joins' => implode("\n", array_filter([$siteJoin, $homesJoin, $posJoin, $hesapJoin, $safeStatusJoin, $koJoin])),
         ];
     }
 
@@ -4907,23 +4916,17 @@ WHERE k.odeme = {$paymentType}
         $hesapEvsahibi = round($hesapEvsahibiRaw * $kur, 2);
 
         $odemeVal = (int) ($r['odeme'] ?? 0);
-        $odemeSekli = '-';
-        if ($odemeVal === 1) {
-            $odemeSekli = 'Kredi Kartı';
-        } elseif ($odemeVal === 2) {
-            $odemeSekli = 'Havale';
-        } elseif ($odemeVal === 3) {
-            $odemeSekli = 'Nakit';
-        }
-
-        $posName = trim((string) ($r['pos_banka_name'] ?? ''));
-        if ($posName !== '') {
-            $odenilenBanka = $posName;
-        } elseif ($odemeVal === 1) {
-            $odenilenBanka = 'Banka';
-        } else {
-            $odenilenBanka = '-';
-        }
+        $odemeNotu = trim((string) ($r['odeme_notu'] ?? ''));
+        $odemeSekli = $this->paymentChannelLabel(
+            $odemeVal,
+            (string) ($r['pos_name'] ?? ''),
+            (string) ($r['havale_banka_name'] ?? ''),
+            $odemeNotu
+        );
+        // Eski istemciler için: POS / banka adı tek başına.
+        $odenilenBanka = $odemeVal === 1 || $odemeVal === 4
+            ? $this->shortBankName((string) ($r['pos_name'] ?? ''))
+            : ($odemeVal === 2 || $odemeVal === 5 ? $this->shortBankName((string) ($r['havale_banka_name'] ?? '')) : '');
 
         $sonDurum = '-';
         $safeStatus = (int) ($r['safe_status'] ?? 0);
@@ -5005,7 +5008,8 @@ WHERE k.odeme = {$paymentType}
             'kalan_odeme_formatted' => number_format($kalanOdeme, 0, ',', '.') . ' TL',
             'odeme_sekli' => $odemeSekli,
             'odeme_val' => $odemeVal,
-            'odenilen_banka' => $odenilenBanka,
+            'odenilen_banka' => $odenilenBanka !== '' ? $odenilenBanka : '-',
+            'odeme_notu' => $odemeNotu,
             'hesap_evsahibi' => $hesapEvsahibi,
             'hesap_evsahibi_formatted' => number_format($hesapEvsahibi, 0, ',', '.') . ' TL',
             'kar' => $kar,
@@ -5039,9 +5043,11 @@ WHERE k.odeme = {$paymentType}
             'villas' => $villasList,
             'paymentTypes' => [
                 ['id' => 'all', 'name' => 'Tüm Ödemeler', 'code' => 'all'],
+                // value kayitlar.odeme ana kodu (Web.Api int bekler); 1 sanal kartı (4), 2 sanal havaleyi (5) de kapsar.
+                ['id' => 1, 'name' => 'Kredi Kartı (POS)', 'code' => 'credit_card', 'value' => 1],
                 ['id' => 2, 'name' => 'Havale / EFT', 'code' => 'transfer', 'value' => 2],
-                ['id' => 1, 'name' => 'Kredi Kartı', 'code' => 'credit_card', 'value' => 1],
-                ['id' => 3, 'name' => 'Nakit', 'code' => 'cash', 'value' => 3],
+                ['id' => 3, 'name' => 'Western', 'code' => 'western', 'value' => 3],
+                ['id' => 6, 'name' => 'Nakit', 'code' => 'cash', 'value' => 6],
             ],
             'paidStatuses' => [
                 ['id' => 'all', 'name' => 'Tümü', 'value' => null],
@@ -5054,6 +5060,71 @@ WHERE k.odeme = {$paymentType}
                 ['id' => 'islem_tarihi', 'name' => 'İşlem Tarihi (islem_tarihi)', 'value' => 'islem_tarihi'],
             ],
         ]);
+    }
+
+    /**
+     * Ödeme raporundaki tek "Ödeme Şekli" değeri: "Vakıf Pos", "Halk Havale", "Western · Ayşe", "Nakit".
+     * kayitlar.odeme: 1 Kart, 2 Havale, 3 Western, 4 Sanal Kart, 5 Sanal Havale, 6 Nakit.
+     */
+    private function paymentChannelLabel(int $odeme, string $posName, string $bankName, string $note): string
+    {
+        switch ($odeme) {
+            case 1:
+            case 4:
+                $pos = $this->shortBankName($posName);
+                $label = $pos !== '' ? $pos . ' Pos' : 'Kredi Kartı';
+                break;
+            case 2:
+            case 5:
+                $bank = $this->shortBankName($bankName);
+                $label = $bank !== '' ? $bank . ' Havale' : 'Havale';
+                break;
+            case 3:
+                $label = 'Western';
+                break;
+            case 6:
+                $label = 'Nakit';
+                break;
+            default:
+                $label = '-';
+        }
+        if ($note !== '' && $label !== '-') {
+            $label .= ' · ' . $note;
+        }
+
+        return $label;
+    }
+
+    /**
+     * POS / banka adını kısaltır: "T. Vakıflar Bankası Sanal POS" -> "Vakıf", "Türkiye Halk Bankası A.Ş." -> "Halk".
+     * Bilinen bankalar sabit kısa ada çevrilir; bilinmeyende sadece genel ekler atılır.
+     */
+    private function shortBankName(string $name): string
+    {
+        $name = trim(preg_replace('/\s+/u', ' ', $name) ?? '');
+        if ($name === '') {
+            return '';
+        }
+        $key = mb_strtolower(strtr($name, ['I' => 'ı', 'İ' => 'i']), 'UTF-8');
+        $known = [
+            'vakıf' => 'Vakıf', 'vakif' => 'Vakıf', 'halk' => 'Halk', 'ziraat' => 'Ziraat', 'garanti' => 'Garanti',
+            'akbank' => 'Akbank', 'yapı kredi' => 'Yapı Kredi', 'yapi kredi' => 'Yapı Kredi', 'yapıkredi' => 'Yapı Kredi',
+            'iş bank' => 'İş', 'is bank' => 'İş', 'işbank' => 'İş', 'isbank' => 'İş', 'qnb' => 'QNB', 'finans' => 'QNB',
+            'deniz' => 'Deniz', 'kuveyt' => 'Kuveyt Türk', 'teb' => 'TEB', 'ing' => 'ING', 'enpara' => 'Enpara',
+            'albaraka' => 'Albaraka', 'şekerbank' => 'Şekerbank', 'sekerbank' => 'Şekerbank', 'odea' => 'Odea',
+            'iyzico' => 'İyzico', 'iyzi' => 'İyzico', 'paytr' => 'PayTR', 'param' => 'Param', 'sipay' => 'Sipay',
+            'paypal' => 'PayPal', 'stripe' => 'Stripe', 'moka' => 'Moka', 'craftgate' => 'Craftgate',
+        ];
+        foreach ($known as $needle => $short) {
+            if (preg_match('/(^|[^\p{L}])' . preg_quote($needle, '/') . '/u', $key)) {
+                return $short;
+            }
+        }
+        $clean = preg_replace('/\b(sanal\s*pos|pos|t\.a\.ş\.?|a\.ş\.?|türkiye|t\.)\b/iu', '', $name) ?? $name;
+        $clean = preg_replace('/\s*(bankası|bank)\s*$/iu', '', trim($clean)) ?? $clean;
+        $clean = trim($clean, " \t-.,");
+
+        return $clean !== '' ? $clean : $name;
     }
 
     private function hasVirtualPosTable(PDO $pdo): bool
@@ -5111,6 +5182,7 @@ WHERE k.odeme = {$paymentType}
      * @body odendi bool|int Alternatif ödendi alanı
      * @body not string Not metni (kayitlar.oznot)
      * @body note string Alternatif not alanı
+     * @body odeme_notu string Ödeme notu (kayitlar.odeme_notu; ör. Western'i teslim alan kişi)
      */
     public function vaultUpdate(): void
     {
@@ -5160,6 +5232,17 @@ WHERE k.odeme = {$paymentType}
             }
         }
 
+        $hasPaymentNote = false;
+        $newPaymentNote = null;
+        $val = $this->request->input('odeme_notu') ?? $this->request->query('odeme_notu');
+        if ($val !== null) {
+            $hasPaymentNote = true;
+            $newPaymentNote = mb_substr(trim((string) $val), 0, 100, 'UTF-8');
+        }
+        if ($hasPaymentNote && !$this->hasColumn($pdo, 'kayitlar', 'odeme_notu')) {
+            throw new HttpException('Bu sitede ödeme notu tutulmuyor (kayitlar.odeme_notu kolonu yok).', 'NOT_SUPPORTED', 422);
+        }
+
         if ($hasPaidStatus && !$hasOdendi) {
             throw new HttpException('Bu sitede ödendi bilgisi tutulmuyor (kayitlar.odendi kolonu yok).', 'NOT_SUPPORTED', 422);
         }
@@ -5167,8 +5250,8 @@ WHERE k.odeme = {$paymentType}
             throw new HttpException('Bu sitede rezervasyon notu tutulmuyor (kayitlar.oznot kolonu yok).', 'NOT_SUPPORTED', 422);
         }
 
-        if (!$hasPaidStatus && !$hasNote) {
-            throw new HttpException('paid_status (odendi) veya not (note) alanlarından en az biri gönderilmelidir.', 'VALIDATION_ERROR', 422);
+        if (!$hasPaidStatus && !$hasNote && !$hasPaymentNote) {
+            throw new HttpException('paid_status (odendi), not (note) veya odeme_notu alanlarından en az biri gönderilmelidir.', 'VALIDATION_ERROR', 422);
         }
 
         // Ödendi durumu güncellemesi (odemeraporsayfasi.asp mantığı)
@@ -5225,9 +5308,19 @@ WHERE k.odeme = {$paymentType}
             ]);
         }
 
+        // Ödeme notu (kayitlar.odeme_notu)
+        if ($hasPaymentNote) {
+            $pnStmt = $pdo->prepare('UPDATE dbo.kayitlar SET odeme_notu = :notu WHERE id = :id');
+            $pnStmt->execute([
+                ':notu' => $newPaymentNote === '' ? null : $newPaymentNote,
+                ':id' => $id,
+            ]);
+        }
+
         // Güncel durumu çek
         $fetchStmt = $pdo->prepare('SELECT k.id, ' . $this->kayitlarColumnSql($pdo, 'odendi') . ' AS odendi, '
-            . $this->kayitlarColumnSql($pdo, 'oznot') . ' AS oznot FROM dbo.kayitlar k WHERE k.id = :id');
+            . $this->kayitlarColumnSql($pdo, 'oznot') . ' AS oznot, '
+            . $this->kayitlarColumnSql($pdo, 'odeme_notu') . ' AS odeme_notu FROM dbo.kayitlar k WHERE k.id = :id');
         $fetchStmt->execute([':id' => $id]);
         $row = $fetchStmt->fetch(PDO::FETCH_ASSOC);
 
@@ -5239,6 +5332,7 @@ WHERE k.odeme = {$paymentType}
             'odendi' => $finalPaid,
             'paid_status' => $finalPaid,
             'not' => $finalNote,
+            'odeme_notu' => trim((string) ($row['odeme_notu'] ?? '')),
             'message' => 'Rezervasyon bilgileri başarıyla güncellendi.',
         ]);
     }

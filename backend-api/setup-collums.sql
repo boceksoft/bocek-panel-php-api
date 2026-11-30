@@ -4636,12 +4636,24 @@ BEGIN
     ';
 
     /* Kolon varligina gore yer tutucular: olmayan kolon NULL olur, trigger her sitede kurulur. */
-    SET @tsql = REPLACE(@tsql, N'{{SPLIT_SITE}}', CASE WHEN COL_LENGTH(N'[dbo].[kayitlar]', N'sitesahibi_indirimi') IS NOT NULL
-        THEN N'dbo.fnTemizle(CONVERT(nvarchar(50), sitesahibi_indirimi))' ELSE N'NULL' END);
-    SET @tsql = REPLACE(@tsql, N'{{SPLIT_OWNER}}', CASE WHEN COL_LENGTH(N'[dbo].[kayitlar]', N'evsahibi_indirimi') IS NOT NULL
-        THEN N'dbo.fnTemizle(CONVERT(nvarchar(50), evsahibi_indirimi))' ELSE N'NULL' END);
-    SET @tsql = REPLACE(@tsql, N'{{SPLIT_HAKEDIS}}', CASE WHEN COL_LENGTH(N'[dbo].[kayitlar]', N'evsahibi_hakedis') IS NOT NULL
-        THEN N'dbo.fnTemizle(CONVERT(nvarchar(50), evsahibi_hakedis))' ELSE N'NULL' END);
+    /* Ayrik tutarlar: kolon sayisal (money) ise ondaliksiz tam sayi metni verilir. Eskiden money -> '1980.00' -> fnTemizle
+       (bazi sitelerde noktayi siler) -> 198000 oluyordu; toplam indirime esit cikmadigi icin bolusum yok sayilip indirimin
+       tamami firmaya yaziliyordu (villavillam #99344, 30.11.2026). Metin kolonlarda eski temizleme. */
+    SET @tsql = REPLACE(@tsql, N'{{SPLIT_SITE}}', CASE WHEN COL_LENGTH(N'[dbo].[kayitlar]', N'sitesahibi_indirimi') IS NULL THEN N'NULL'
+            WHEN (SELECT TYPE_NAME(c.system_type_id) FROM sys.columns c WHERE c.object_id = OBJECT_ID(N'[dbo].[kayitlar]') AND c.name = N'sitesahibi_indirimi')
+                 IN (N'money', N'smallmoney', N'decimal', N'numeric', N'float', N'real', N'int', N'bigint', N'smallint')
+            THEN N'CONVERT(nvarchar(50), CONVERT(bigint, ROUND(sitesahibi_indirimi, 0)))'
+            ELSE N'dbo.fnTemizle(CONVERT(nvarchar(50), sitesahibi_indirimi))' END);
+    SET @tsql = REPLACE(@tsql, N'{{SPLIT_OWNER}}', CASE WHEN COL_LENGTH(N'[dbo].[kayitlar]', N'evsahibi_indirimi') IS NULL THEN N'NULL'
+            WHEN (SELECT TYPE_NAME(c.system_type_id) FROM sys.columns c WHERE c.object_id = OBJECT_ID(N'[dbo].[kayitlar]') AND c.name = N'evsahibi_indirimi')
+                 IN (N'money', N'smallmoney', N'decimal', N'numeric', N'float', N'real', N'int', N'bigint', N'smallint')
+            THEN N'CONVERT(nvarchar(50), CONVERT(bigint, ROUND(evsahibi_indirimi, 0)))'
+            ELSE N'dbo.fnTemizle(CONVERT(nvarchar(50), evsahibi_indirimi))' END);
+    SET @tsql = REPLACE(@tsql, N'{{SPLIT_HAKEDIS}}', CASE WHEN COL_LENGTH(N'[dbo].[kayitlar]', N'evsahibi_hakedis') IS NULL THEN N'NULL'
+            WHEN (SELECT TYPE_NAME(c.system_type_id) FROM sys.columns c WHERE c.object_id = OBJECT_ID(N'[dbo].[kayitlar]') AND c.name = N'evsahibi_hakedis')
+                 IN (N'money', N'smallmoney', N'decimal', N'numeric', N'float', N'real', N'int', N'bigint', N'smallint')
+            THEN N'CONVERT(nvarchar(50), CONVERT(bigint, ROUND(evsahibi_hakedis, 0)))'
+            ELSE N'dbo.fnTemizle(CONVERT(nvarchar(50), evsahibi_hakedis))' END);
 
     EXEC(@tsql);
 END;
@@ -4824,5 +4836,14 @@ IF OBJECT_ID(N'[dbo].[kayitlar]', N'U') IS NOT NULL
     AND COL_LENGTH(N'[dbo].[kayitlar]', N'paymentHtml') IS NULL
 BEGIN
 ALTER TABLE [dbo].[kayitlar] ADD [paymentHtml] nvarchar(MAX) NULL;
+END;
+GO
+
+-- Odeme raporu notu (eski odemeraporsayfasi.asp "Rapor Not"; villavillam'da zaten var). Western'i teslim alan kisi de buraya
+-- yazilir; rapor "Western · Ayse" gosterir. Bkz. ReportsController vault / vaultUpdate (rapor_not), ReservationUpdateController raporNot.
+IF OBJECT_ID(N'[dbo].[kayitlar]', N'U') IS NOT NULL
+    AND COL_LENGTH(N'[dbo].[kayitlar]', N'raporNot') IS NULL
+BEGIN
+ALTER TABLE [dbo].[kayitlar] ADD [raporNot] nvarchar(MAX) NULL;
 END;
 GO

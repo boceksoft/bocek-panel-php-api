@@ -673,8 +673,10 @@ WHERE h.id = {$entityId}";
                     ? (int) $code['value']
                     : (int) ($price / 100 * (float) $code['value']);
                 $price -= $promotionDiscountPrice;
+                // Promosyon indiriminin tamami firmadan: on odemeden duser, ev sahibinin payi etkilenmez (eskiden sadece
+                // MobilApp.1000; villavillam-api Product::Calculate ile ayni, 30.11.2026).
+                $depozitodanDus = $promotionDiscountPrice;
                 if ($promotionCode === 'MobilApp.1000') {
-                    $depozitodanDus = $promotionDiscountPrice;
                     $json['MobileOzel'] = true;
                 }
             }
@@ -717,6 +719,15 @@ WHERE h.id = {$entityId}";
         $json['result']['period_discount'] = (float) $home['indirimTutari'] > 0 ? (int) $home['indirimTutari'] : 0;
         $json['result']['price_before_discounts'] = $price + $promotionDiscountPrice + $json['result']['period_discount'];
         $json['result']['promotion_code_valid'] = $promotionCode !== '' ? $promotionDiscountPrice > 0 : null;
+        // Ortak model bolusumu (kayitlar.sitesahibi_indirimi / evsahibi_indirimi): promosyon tamami firma, donem indirimi
+        // villa indirim turunun payer'ina gore (genel: komisyon oraninda firma). Panel bu tutarlarla kutulari doldurur.
+        $periodDiscount = $json['result']['period_discount'];
+        $periodPayer = (string) ($json['result']['discount_payer'] ?? 'genel');
+        $periodSite = $periodPayer === 'site'
+            ? $periodDiscount
+            : ($periodPayer === 'ev_sahibi' ? 0 : (int) round($periodDiscount * $commissionForDiscount / 100));
+        $json['result']['site_discount'] = $promotionDiscountPrice + $periodSite;
+        $json['result']['owner_discount'] = $periodDiscount - $periodSite;
         if ((float) $home['indirimTutari'] > 0) {
             $oldPrice += (int) $home['indirimTutari'];
         }
