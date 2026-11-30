@@ -186,6 +186,7 @@ final class GuestMovementsController extends Controller
                 (string) ($row['musteri_teli'] ?? ''),
                 (string) ($row['villa_sahibi_ismi'] ?? ''),
                 (string) ($row['villa_sahibi_teli'] ?? ''),
+                (string) ($row['satis_kanali'] ?? ''),
             ]));
 
             foreach ($tokens as $token) {
@@ -233,6 +234,7 @@ final class GuestMovementsController extends Controller
         $homeIdSql = $this->guestMovementsHomeIdSql();
         $caretakerNameSql = $this->caretakerNameSql();
         $caretakerPhoneSql = $this->caretakerPhoneSql();
+        [$salesChannelSelectSql, $salesChannelJoinSql] = $this->salesChannelSql();
 
         $sql = "  
     
@@ -278,6 +280,8 @@ LTRIM(RTRIM(CONCAT(ISNULL(es.ad, ''), ' ', ISNULL(es.soyad, '')))) AS villa_sahi
 
     LTRIM(RTRIM(ISNULL(k.telefon, ''))) AS musteri_teli,
 
+    {$salesChannelSelectSql},
+
     CONVERT(varchar(10), d.tarih, 104) AS giris_tarihi,
 
     CONVERT(varchar(10), d.tarih2, 104) AS cikis_tarihi,
@@ -316,6 +320,8 @@ LEFT JOIN homes h ON h.id = {$homeIdSql}
 
 LEFT JOIN kullanici es ON es.id = h.evsahibi
 
+{$salesChannelJoinSql}
+
 WHERE {$whereSql}
 
   AND d.durum = 3
@@ -349,7 +355,7 @@ ORDER BY
 
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
         foreach ($rows as &$row) {
-            foreach (['dolu_id', 'rezid', 'villa_id', 'rezervasyon_durum'] as $field) {
+            foreach (['dolu_id', 'rezid', 'villa_id', 'rezervasyon_durum', 'satis_kanali_id'] as $field) {
                 if (array_key_exists($field, $row) && $row[$field] !== null && $row[$field] !== '') {
                     $row[$field] = (int) $row[$field];
                 }
@@ -364,6 +370,33 @@ ORDER BY
         unset($row);
 
         return $rows;
+    }
+
+    /**
+     * Rezervasyonun satis kanali (kayitlar.satis_kanallari_id -> satis_kanallari.baslik/color).
+     * Kanal secilmemisse (0/NULL) veya bulunamazsa satis_kanali 'Site' doner.
+     *
+     * @return array{0:string,1:string} [select, join]
+     */
+    private function salesChannelSql(): array
+    {
+        $empty = ["NULL AS satis_kanali_id,\n\n    N'Site' AS satis_kanali,\n\n    NULL AS satis_kanali_renk", ''];
+        if (!$this->columnExists('dbo.kayitlar', 'satis_kanallari_id')) {
+            return $empty;
+        }
+        if (!$this->tableExists('dbo.satis_kanallari')) {
+            $empty[0] = "k.satis_kanallari_id AS satis_kanali_id,\n\n    N'Site' AS satis_kanali,\n\n    NULL AS satis_kanali_renk";
+            return $empty;
+        }
+
+        $colorSql = $this->columnExists('dbo.satis_kanallari', 'color')
+            ? "NULLIF(LTRIM(RTRIM(CONVERT(nvarchar(50), sk.color))), N'')"
+            : 'NULL';
+
+        return [
+            "k.satis_kanallari_id AS satis_kanali_id,\n\n    ISNULL(NULLIF(LTRIM(RTRIM(CONVERT(nvarchar(255), sk.baslik))), N''), N'Site') AS satis_kanali,\n\n    {$colorSql} AS satis_kanali_renk",
+            'LEFT JOIN satis_kanallari sk ON sk.id = k.satis_kanallari_id',
+        ];
     }
 
     /**
