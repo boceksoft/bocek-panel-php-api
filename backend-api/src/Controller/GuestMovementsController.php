@@ -26,6 +26,7 @@ final class GuestMovementsController extends Controller
      * @query site int Site kimligi, varsayilan 1
      * @query kelime string Villa, musteri veya telefon aramasi
      * @query search string Villa, musteri veya telefon aramasi
+     * @query satis int Satis kanali filtresi: 0 = Site (kanal 0/NULL), 1 = AirBnb, 2 = Vrbo (bos = tumu)
      */
     public function index(): void
     {
@@ -58,9 +59,11 @@ final class GuestMovementsController extends Controller
         // Gonderilmezse eski davranis: tum siteler.
         $siteFilter = $this->hasSiteParam() ? $siteId : null;
 
-        $girisRows = $this->fetchRows('giris', $startDate, $endDate, $siteFilter);
-        $cikisRows = $this->fetchRows('cikis', $startDate, $endDate, $siteFilter);
-        $icerdeRows = $this->fetchRows('icerde', $startDate, $endDate, $siteFilter);
+        $salesChannel = $this->salesChannelFilter();
+
+        $girisRows = $this->fetchRows('giris', $startDate, $endDate, $siteFilter, $salesChannel);
+        $cikisRows = $this->fetchRows('cikis', $startDate, $endDate, $siteFilter, $salesChannel);
+        $icerdeRows = $this->fetchRows('icerde', $startDate, $endDate, $siteFilter, $salesChannel);
 
         if ($search !== '') {
             $girisRows = $this->filterRowsBySearch($girisRows, $search);
@@ -103,6 +106,7 @@ final class GuestMovementsController extends Controller
             'endDate' => $endDate,
             'type' => $type,
             'site' => $siteId,
+            'satis' => $salesChannel,
             'total' => $totals['total'],
             'giris_count' => $totals['giris'],
             'cikis_count' => $totals['cikis'],
@@ -137,6 +141,22 @@ final class GuestMovementsController extends Controller
         }
 
         return $default;
+    }
+
+    /**
+     * satis parametresi: sadece 0 (Site), 1 (AirBnb) ve 2 (Vrbo) desteklenir. Gonderilmezse null (filtre yok).
+     */
+    private function salesChannelFilter(): ?int
+    {
+        $value = trim($this->firstRequestValue(['satis', 'satis_kanali', 'satisKanali'], ''));
+        if ($value === '') {
+            return null;
+        }
+        if (!in_array($value, ['0', '1', '2'], true)) {
+            throw new HttpException('satis 0 (Site), 1 (AirBnb) veya 2 (Vrbo) olmali.', 'VALIDATION_ERROR', 422);
+        }
+
+        return (int) $value;
     }
 
     private function hasSiteParam(): bool
@@ -212,7 +232,7 @@ final class GuestMovementsController extends Controller
     /**
      * @return array<int,array<string,mixed>>
      */
-    private function fetchRows(string $type, string $startDate, string $endDate, ?int $siteId): array
+    private function fetchRows(string $type, string $startDate, string $endDate, ?int $siteId, ?int $salesChannel = null): array
     {
         $reservationIdSql = $this->doluReservationIdSql();
         $whereSql = $this->dateWhere($type);
@@ -223,6 +243,12 @@ final class GuestMovementsController extends Controller
         $siteFilterSql = $siteId !== null && $this->columnExists('dbo.kayitlar', 'site')
             ? 'AND ISNULL(k.site, 1) = :siteId'
             : '';
+        // satis=0: kanal secilmemis (0/NULL) rezervasyonlar, yani Site.
+        $salesChannelFilterSql = $salesChannel === null
+            ? ''
+            : ($salesChannel === 0
+                ? 'AND ISNULL(k.satis_kanallari_id, 0) = 0'
+                : 'AND k.satis_kanallari_id = :salesChannel');
 
         $orderDateSql = $type === 'cikis'
             ? 'CONVERT(date, d.tarih2, 103)'
@@ -334,6 +360,8 @@ WHERE {$whereSql}
 
   {$siteFilterSql}
 
+  {$salesChannelFilterSql}
+
 ORDER BY
 
     {$orderDateSql} ASC,
@@ -349,6 +377,9 @@ ORDER BY
         $this->bindDateWhereValues($stmt, $startDate, $endDate);
         if ($siteFilterSql !== '') {
             $stmt->bindValue(':siteId', $siteId, PDO::PARAM_INT);
+        }
+        if ($salesChannel !== null && $salesChannel !== 0) {
+            $stmt->bindValue(':salesChannel', $salesChannel, PDO::PARAM_INT);
         }
 
         $stmt->execute();
