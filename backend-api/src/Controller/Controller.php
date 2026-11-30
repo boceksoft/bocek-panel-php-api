@@ -40,6 +40,12 @@ abstract class Controller
     /** @var bool Temizlik bu istekte calisti mi */
     private $htmlCacheDone = false;
 
+    /** @var array<string,array<string,string>> Istek basarili biterse Astro'da tazelenecek icerikler: kind => slug => slug */
+    private $astroContentSlugs = [];
+
+    /** @var bool Icerik bildirimi bu istekte calisti mi */
+    private $astroContentDone = false;
+
     /**
      * Villanin site on yuz HTML cache'i istek basariyla bitince temizlensin (config html_cache_clear).
      * Temizlik basarili yanit (response->success) gonderilmeden hemen once calisir ve raporu yanita
@@ -64,12 +70,88 @@ abstract class Controller
     private function runHtmlCacheClear(): array
     {
         $this->htmlCacheDone = true;
+        $homeIds = array_values($this->htmlCacheHomeIds);
         try {
-            return \App\Support\HtmlCacheCleaner::clearHomes($this->db->pdo(), $this->app, array_values($this->htmlCacheHomeIds));
+            $report = \App\Support\HtmlCacheCleaner::clearHomes($this->db->pdo(), $this->app, $homeIds);
         } catch (\Throwable $e) {
             // Cache temizligi kaydi etkilemez; hata yanitta gorunur (orn. HtmlCacheCleaner.php sunucuda yok).
-            return ['enabled' => !empty($this->app['html_cache_clear']), 'error' => $e->getMessage()];
+            $report = ['enabled' => !empty($this->app['html_cache_clear']), 'error' => $e->getMessage()];
         }
+
+        // Yeni Astro on yuz: astro_cache ayari olan musterilerde ilgili sayfalari
+        // yeniletir (ayar yoksa hicbir sey yapmaz). Basarisiz olsa da yaniti etkilemez.
+        try {
+            \App\Support\AstroCacheNotifier::notifyHomes($this->db->pdo(), $this->app, $homeIds);
+        } catch (\Throwable $e) {
+            // Astro bildirimi kaydi/yaniti etkilemez; sessizce yutulur.
+        }
+
+        return $report;
+    }
+
+    /**
+     * Villa disi icerikler (blog, sayfa, kategori, bolge...) panelde degisince ilgili
+     * Astro on yuz sayfasini tazeler. Backend sadece tip + slug gonderir; tam adresi
+     * her site kendi routeConfig'ine gore cozer. Config astro_cache yoksa etkisizdir.
+     * Basari yanitindan hemen once calisir; hata yaniti etkilemez.
+     */
+    protected function markAstroContent(string $kind, string $slug): void
+    {
+        $kind = trim($kind);
+        $slug = trim($slug);
+        if ($kind === '' || $slug === '') {
+            return;
+        }
+        if ($this->astroContentSlugs === []) {
+            $this->response->addSuccessExtra('astro_content', function () {
+                return $this->runAstroContentNotify();
+            });
+        }
+        $this->astroContentSlugs[$kind][$slug] = $slug;
+    }
+
+    /**
+     * Verilen tablodan id'nin url (slug) degerini okuyup markAstroContent cagirir.
+     * $fromTable cagiran tarafca kurulur (sabit/dogrulanmis tablo ifadesi; kullanici
+     * girdisi degil). Slug bulunamazsa sessizce atlar; kaydi/yaniti etkilemez.
+     */
+    protected function markAstroContentById(\PDO $pdo, string $kind, string $fromTable, int $id): void
+    {
+        if ($id <= 0) {
+            return;
+        }
+        // Astro kullanmayan musterilerde bos yere slug sorgusu yapma.
+        if (empty($this->app['astro_cache']) || !is_array($this->app['astro_cache'])) {
+            return;
+        }
+        try {
+            $stmt = $pdo->prepare('SELECT url FROM ' . $fromTable . ' WHERE id = :id');
+            $stmt->execute([':id' => $id]);
+            $url = (string) $stmt->fetchColumn();
+        } catch (\Throwable $e) {
+            return;
+        }
+        $this->markAstroContent($kind, $url);
+    }
+
+    /**
+     * @return array<string,mixed> bildirim raporu (kind => slug sayisi)
+     */
+    private function runAstroContentNotify(): array
+    {
+        $this->astroContentDone = true;
+        $report = [];
+        foreach ($this->astroContentSlugs as $kind => $slugs) {
+            try {
+                \App\Support\AstroCacheNotifier::notifySlugs($this->app, (string) $kind, array_values($slugs));
+                $report[(string) $kind] = count($slugs);
+            } catch (\Throwable $e) {
+                // Astro bildirimi kaydi/yaniti etkilemez; sessizce yutulur.
+                $report['error'] = $e->getMessage();
+            }
+        }
+
+        return $report;
     }
 
     /**
@@ -79,6 +161,9 @@ abstract class Controller
     {
         if ($this->htmlCacheHomeIds !== [] && !$this->htmlCacheDone) {
             $this->runHtmlCacheClear();
+        }
+        if ($this->astroContentSlugs !== [] && !$this->astroContentDone) {
+            $this->runAstroContentNotify();
         }
     }
 

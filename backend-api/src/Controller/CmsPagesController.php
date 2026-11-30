@@ -86,6 +86,12 @@ class CmsPagesController extends Controller
         $this->response->success(['page' => $row, 'imageBase' => $this->imageBase()]);
     }
 
+    /** Astro purge tipi: sayfa -> /slug. Blog alt sinifi 'blog' doner (-> /blog/slug). */
+    protected function astroKind(): string
+    {
+        return 'page';
+    }
+
     /** @Post */
     public function store(): void
     {
@@ -116,6 +122,7 @@ class CmsPagesController extends Controller
             if ($pdo->inTransaction()) $pdo->rollBack();
             throw $e;
         }
+        $this->markAstroContentById($pdo, $this->astroKind(), 'dbo.[' . $table . ']', $newId);
         $this->response->success(['message' => 'Sayfa eklendi', 'id' => $newId], 201);
     }
 
@@ -145,6 +152,7 @@ class CmsPagesController extends Controller
             if ($pdo->inTransaction()) $pdo->rollBack();
             throw $e;
         }
+        $this->markAstroContentById($pdo, $this->astroKind(), 'dbo.[' . $table . ']', $id);
         $this->response->success(['message' => 'Sayfa guncellendi']);
     }
 

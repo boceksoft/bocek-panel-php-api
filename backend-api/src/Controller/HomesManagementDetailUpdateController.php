@@ -85,6 +85,12 @@ final class HomesManagementDetailUpdateController extends Controller
 
         \App\Support\HomesCompletion::refresh($pdo, $id, $this->app);
 
+        // Villa genel bilgileri (baslik, aciklama, SEO, belge, mesafe vb.) degisince
+        // de on yuz HTML cache'i tazelensin. Fiyat/takvim controller'lari gibi burada
+        // da tetiklenir; runHtmlCacheClear (-> AstroCacheNotifier) success'ten hemen
+        // once otomatik calisir. Config kapaliysa etkisizdir.
+        $this->markHtmlCacheHome($id);
+
         $this->response->success([
             'id' => $id,
             // Otomatik verilen ev kodu (verilmediyse null).
