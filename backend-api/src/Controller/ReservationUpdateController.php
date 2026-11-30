@@ -299,6 +299,18 @@ final class ReservationUpdateController extends Controller
         $totalCol = (string) $discount['total_column'];
         $total = $finalMoney[$totalCol] ?? null;
         $down = $finalMoney['on_odeme'] ?? null;
+
+        // Liste fiyatı (eskifiyat) toplamdan küçük olamaz (30.11.2026, villavillam #99207): villa / tarih değişip toplam
+        // yeniden hesaplanınca eski indirimli liste fiyatı kalıyordu; tutarAktar bunu eksi indirim sayıp kârı şişiriyordu.
+        // Küçükse (gövdeden ya da kayıttan) indirim yok sayılır: liste fiyatı = toplam.
+        $oldPriceCol = (string) $discount['old_price_column'];
+        $listCol = $this->column($kayitlar, $oldPriceCol);
+        $listPriceNow = $finalMoney[$oldPriceCol] ?? null;
+        if ($listCol !== '' && $total !== null && $total > 0 && $listPriceNow !== null && $listPriceNow > 0 && $listPriceNow < $total) {
+            $set[$listCol] = $this->formatMoney($total, $currency);
+            $labels[$listCol] = 'Liste fiyatı';
+            $finalMoney[$oldPriceCol] = $total;
+        }
         if ($total !== null && $down !== null && $down > $total) {
             throw new HttpException('Ön ödeme toplam tutardan büyük olamaz.', 'VALIDATION', 422);
         }
