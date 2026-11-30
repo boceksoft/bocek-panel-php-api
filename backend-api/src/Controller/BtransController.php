@@ -765,10 +765,11 @@ final class BtransController extends Controller
         $xmlFileName = $year . $month . '-' . $hash . '.xml';
         $zipFileName = $year . $month . ($id > 0 ? (string) $id : $hash) . '.zip';
 
-        $tempFile = tempnam(sys_get_temp_dir(), 'btrans_zip_');
+        $tempFile = $this->createTempFile('btrans_zip_');
         $zip = new ZipArchive();
 
         if ($zip->open($tempFile, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
+            @unlink($tempFile);
             throw new HttpException('ZIP arşivi oluşturulamadı.', 'ZIP_CREATE_FAILED', 500);
         }
 
@@ -784,6 +785,45 @@ final class BtransController extends Controller
         readfile($tempFile);
         @unlink($tempFile);
         exit;
+    }
+
+    /**
+     * Yazılabilir bir klasörde geçici dosya oluşturur. Plesk/IIS'te open_basedir
+     * sistem temp'ini (C:\Users\...\Temp) yasaklayabildiği için önce PHP'nin
+     * upload_tmp_dir klasörü, o yoksa/yazılamıyorsa sys_get_temp_dir denenir.
+     */
+    private function createTempFile(string $prefix): string
+    {
+        $candidates = [];
+        $uploadTmp = trim((string) ini_get('upload_tmp_dir'));
+        if ($uploadTmp !== '') {
+            $candidates[] = $uploadTmp;
+        }
+        $candidates[] = sys_get_temp_dir();
+
+        foreach ($candidates as $dir) {
+            if (!@is_dir($dir)) {
+                @mkdir($dir, 0755, true);
+            }
+            if (!@is_dir($dir) || !@is_writable($dir)) {
+                continue;
+            }
+            $file = @tempnam($dir, $prefix);
+            // tempnam klasöre yazamazsa sessizce sistem temp'ine düşer; o durumda kabul etme.
+            if ($file !== false && strcasecmp((string) realpath(dirname($file)), (string) realpath($dir)) === 0) {
+                return $file;
+            }
+            if ($file !== false) {
+                @unlink($file);
+            }
+        }
+
+        throw new HttpException(
+            'Geçici dosya oluşturulamadı. Yazılabilir klasör yok (denenenler: ' . implode(', ', $candidates)
+                . '). PHP upload_tmp_dir ayarını open_basedir içindeki yazılabilir bir klasöre ayarla.',
+            'TEMP_FILE_FAILED',
+            500
+        );
     }
 
     /**
