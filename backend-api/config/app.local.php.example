@@ -174,4 +174,18 @@ return [
     // 'kiralamatakvimi_api_url' => 'https://backend.kiralamatakvimi.com/api',
     // 'kiralamatakvimi_api_key' => '',
     // 'kiralamatakvimi_establishment_id' => '',
+
+    // Astro on yuz onbellegi: panelde villa/blog/sayfa/kategori/bolge degisince
+    // ilgili Astro sitesine "su sayfayi tazele" bildirimi gider (POST {url}/__cache/purge).
+    // Token, o sitenin Astro deploy'undaki HTML_CACHE_PURGE_TOKEN env'i ile AYNI olmali.
+    // Ayar yoksa hicbir sey yapilmaz (Astro kullanmayan siteler etkilenmez).
+    // site id => tek hedef, ya da birden cok hedef (orn. test + canli):
+    // 'astro_cache' => [
+    //     1 => ['url' => 'https://www.site.com', 'token' => '...'],
+    //     // veya coklu:
+    //     // 1 => [
+    //     //     ['url' => 'https://test.site.com', 'token' => '...'],
+    //     //     ['url' => 'https://www.site.com',  'token' => '...'],
+    //     // ],
+    // ],
 ];

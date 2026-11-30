@@ -26,6 +26,7 @@ final class GuestMovementsController extends Controller
      * @query site int Site kimligi, varsayilan 1
      * @query kelime string Villa, musteri veya telefon aramasi
      * @query search string Villa, musteri veya telefon aramasi
+     * @query satis int Satis kanali filtresi: 0 = Site (kanal 0/NULL), 1 = AirBnb, 2 = Vrbo (bos = tumu)
      */
     public function index(): void
     {
@@ -58,9 +59,11 @@ final class GuestMovementsController extends Controller
         // Gonderilmezse eski davranis: tum siteler.
         $siteFilter = $this->hasSiteParam() ? $siteId : null;
 
-        $girisRows = $this->fetchRows('giris', $startDate, $endDate, $siteFilter);
-        $cikisRows = $this->fetchRows('cikis', $startDate, $endDate, $siteFilter);
-        $icerdeRows = $this->fetchRows('icerde', $startDate, $endDate, $siteFilter);
+        $salesChannel = $this->salesChannelFilter();
+
+        $girisRows = $this->fetchRows('giris', $startDate, $endDate, $siteFilter, $salesChannel);
+        $cikisRows = $this->fetchRows('cikis', $startDate, $endDate, $siteFilter, $salesChannel);
+        $icerdeRows = $this->fetchRows('icerde', $startDate, $endDate, $siteFilter, $salesChannel);
 
         if ($search !== '') {
             $girisRows = $this->filterRowsBySearch($girisRows, $search);
@@ -103,6 +106,7 @@ final class GuestMovementsController extends Controller
             'endDate' => $endDate,
             'type' => $type,
             'site' => $siteId,
+            'satis' => $salesChannel,
             'total' => $totals['total'],
             'giris_count' => $totals['giris'],
             'cikis_count' => $totals['cikis'],
@@ -137,6 +141,22 @@ final class GuestMovementsController extends Controller
         }
 
         return $default;
+    }
+
+    /**
+     * satis parametresi: sadece 0 (Site), 1 (AirBnb) ve 2 (Vrbo) desteklenir. Gonderilmezse null (filtre yok).
+     */
+    private function salesChannelFilter(): ?int
+    {
+        $value = trim($this->firstRequestValue(['satis', 'satis_kanali', 'satisKanali'], ''));
+        if ($value === '') {
+            return null;
+        }
+        if (!in_array($value, ['0', '1', '2'], true)) {
+            throw new HttpException('satis 0 (Site), 1 (AirBnb) veya 2 (Vrbo) olmali.', 'VALIDATION_ERROR', 422);
+        }
+
+        return (int) $value;
     }
 
     private function hasSiteParam(): bool
@@ -186,6 +206,7 @@ final class GuestMovementsController extends Controller
                 (string) ($row['musteri_teli'] ?? ''),
                 (string) ($row['villa_sahibi_ismi'] ?? ''),
                 (string) ($row['villa_sahibi_teli'] ?? ''),
+                (string) ($row['satis_kanali'] ?? ''),
             ]));
 
             foreach ($tokens as $token) {
@@ -211,7 +232,7 @@ final class GuestMovementsController extends Controller
     /**
      * @return array<int,array<string,mixed>>
      */
-    private function fetchRows(string $type, string $startDate, string $endDate, ?int $siteId): array
+    private function fetchRows(string $type, string $startDate, string $endDate, ?int $siteId, ?int $salesChannel = null): array
     {
         $reservationIdSql = $this->doluReservationIdSql();
         $whereSql = $this->dateWhere($type);
@@ -222,6 +243,12 @@ final class GuestMovementsController extends Controller
         $siteFilterSql = $siteId !== null && $this->columnExists('dbo.kayitlar', 'site')
             ? 'AND ISNULL(k.site, 1) = :siteId'
             : '';
+        // satis=0: kanal secilmemis (0/NULL) rezervasyonlar, yani Site.
+        $salesChannelFilterSql = $salesChannel === null
+            ? ''
+            : ($salesChannel === 0
+                ? 'AND ISNULL(k.satis_kanallari_id, 0) = 0'
+                : 'AND k.satis_kanallari_id = :salesChannel');
 
         $orderDateSql = $type === 'cikis'
             ? 'CONVERT(date, d.tarih2, 103)'
@@ -233,6 +260,7 @@ final class GuestMovementsController extends Controller
         $homeIdSql = $this->guestMovementsHomeIdSql();
         $caretakerNameSql = $this->caretakerNameSql();
         $caretakerPhoneSql = $this->caretakerPhoneSql();
+        [$salesChannelSelectSql, $salesChannelJoinSql] = $this->salesChannelSql();
 
         $sql = "  
     
@@ -278,6 +306,8 @@ LTRIM(RTRIM(CONCAT(ISNULL(es.ad, ''), ' ', ISNULL(es.soyad, '')))) AS villa_sahi
 
     LTRIM(RTRIM(ISNULL(k.telefon, ''))) AS musteri_teli,
 
+    {$salesChannelSelectSql},
+
     CONVERT(varchar(10), d.tarih, 104) AS giris_tarihi,
 
     CONVERT(varchar(10), d.tarih2, 104) AS cikis_tarihi,
@@ -316,6 +346,8 @@ LEFT JOIN homes h ON h.id = {$homeIdSql}
 
 LEFT JOIN kullanici es ON es.id = h.evsahibi
 
+{$salesChannelJoinSql}
+
 WHERE {$whereSql}
 
   AND d.durum = 3
@@ -327,6 +359,8 @@ WHERE {$whereSql}
   {$externalFilterSql}
 
   {$siteFilterSql}
+
+  {$salesChannelFilterSql}
 
 ORDER BY
 
@@ -344,12 +378,15 @@ ORDER BY
         if ($siteFilterSql !== '') {
             $stmt->bindValue(':siteId', $siteId, PDO::PARAM_INT);
         }
+        if ($salesChannel !== null && $salesChannel !== 0) {
+            $stmt->bindValue(':salesChannel', $salesChannel, PDO::PARAM_INT);
+        }
 
         $stmt->execute();
 
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
         foreach ($rows as &$row) {
-            foreach (['dolu_id', 'rezid', 'villa_id', 'rezervasyon_durum'] as $field) {
+            foreach (['dolu_id', 'rezid', 'villa_id', 'rezervasyon_durum', 'satis_kanali_id'] as $field) {
                 if (array_key_exists($field, $row) && $row[$field] !== null && $row[$field] !== '') {
                     $row[$field] = (int) $row[$field];
                 }
@@ -364,6 +401,33 @@ ORDER BY
         unset($row);
 
         return $rows;
+    }
+
+    /**
+     * Rezervasyonun satis kanali (kayitlar.satis_kanallari_id -> satis_kanallari.baslik/color).
+     * Kanal secilmemisse (0/NULL) veya bulunamazsa satis_kanali 'Site' doner.
+     *
+     * @return array{0:string,1:string} [select, join]
+     */
+    private function salesChannelSql(): array
+    {
+        $empty = ["NULL AS satis_kanali_id,\n\n    N'Site' AS satis_kanali,\n\n    NULL AS satis_kanali_renk", ''];
+        if (!$this->columnExists('dbo.kayitlar', 'satis_kanallari_id')) {
+            return $empty;
+        }
+        if (!$this->tableExists('dbo.satis_kanallari')) {
+            $empty[0] = "k.satis_kanallari_id AS satis_kanali_id,\n\n    N'Site' AS satis_kanali,\n\n    NULL AS satis_kanali_renk";
+            return $empty;
+        }
+
+        $colorSql = $this->columnExists('dbo.satis_kanallari', 'color')
+            ? "NULLIF(LTRIM(RTRIM(CONVERT(nvarchar(50), sk.color))), N'')"
+            : 'NULL';
+
+        return [
+            "k.satis_kanallari_id AS satis_kanali_id,\n\n    ISNULL(NULLIF(LTRIM(RTRIM(CONVERT(nvarchar(255), sk.baslik))), N''), N'Site') AS satis_kanali,\n\n    {$colorSql} AS satis_kanali_renk",
+            'LEFT JOIN satis_kanallari sk ON sk.id = k.satis_kanallari_id',
+        ];
     }
 
     /**

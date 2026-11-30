@@ -86,11 +86,13 @@ final class DestinationsController extends Controller
             $stmt = $pdo->prepare('INSERT INTO dbo.destinations ([' . implode('], [', $columns)
                 . ']) VALUES (:' . implode(', :', $columns) . ')');
             $this->execute($stmt, $values);
+            $newId = (int) $pdo->lastInsertId();
             $pdo->commit();
         } catch (\Throwable $e) {
             if ($pdo->inTransaction()) $pdo->rollBack();
             throw $e;
         }
+        $this->markAstroContentById($pdo, 'region', 'dbo.destinations', $newId);
         $this->response->success(['message' => 'Bolge eklendi'], 201);
     }
 
@@ -116,6 +118,7 @@ final class DestinationsController extends Controller
             if ($pdo->inTransaction()) $pdo->rollBack();
             throw $e;
         }
+        $this->markAstroContentById($pdo, 'region', 'dbo.destinations', $id);
         $this->response->success(['message' => 'Bolge guncellendi']);
     }
 

@@ -21,6 +21,12 @@ final class BlogPostsController extends CmsPagesController
 {
     protected const ISLM = 'blog';
 
+    /** Astro purge tipi: blog -> /blog/slug (sayfadan farkli). */
+    protected function astroKind(): string
+    {
+        return 'blog';
+    }
+
     protected const FIELDS = [
         'baslik' => 'string', 'kisa_baslik' => 'string', 'kisa_icerik' => 'string', 'icerik' => 'string',
         'kategori' => 'int', 'tarih' => 'datetime', 'siralama' => 'int', 'aktif' => 'bit', 'favori' => 'bit',
@@ -71,6 +77,7 @@ final class BlogPostsController extends CmsPagesController
         }
         $values = array_intersect_key($values, array_flip($present));
         $newId = $this->insertRow($pdo, $table, $values);
+        $this->markAstroContentById($pdo, $this->astroKind(), 'dbo.[' . $table . ']', $newId);
         $this->response->success(['message' => 'Blog eklendi', 'id' => $newId], 201);
     }
 

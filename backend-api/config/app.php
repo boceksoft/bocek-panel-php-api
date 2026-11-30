@@ -244,9 +244,13 @@ return [
     'reservation_detail_use_islem_kaydi' => true,
 
     // Homes management ekraninda opsiyonel homes kolonlari varsa true, yoksa false.
-    'homes_management_use_showcase_column' => false,
-    'homes_management_use_favorite_column' => false,
-    'homes_management_use_opportunity_column' => false,
+    // Ilan listesindeki "Isaretler" kolonu (eski panel emlak_yonetimi.asp isaretleri) bu ayarlarla gelir:
+    // kapali isaret listede gosterilmez ve homes-management/flag ile yazilamaz. Acik olsa da kolon yoksa gosterilmez.
+    'homes_management_use_showcase_column' => false,       // vitrin
+    'homes_management_use_favorite_column' => false,       // favori
+    'homes_management_use_opportunity_column' => false,    // firsat
+    'homes_management_use_villa_of_month_column' => false, // ayinVillasi
+    'homes_management_use_villa_of_day_column' => false,   // gununVillasi
 
     // Homes management iptal sarti select'i icin sayfalar{dbtable}.id degeri.
     // Siteye gore degisirse app.local.php icinde [1 => 4, 2 => 12] gibi override edilebilir.
@@ -506,6 +510,11 @@ return [
     // deploy_secret, github_token ve DB bilgileri bilerek burada yok.
     'editable_local_settings' => [
         'homes_two_cover_images' => 'bool',
+        'homes_management_use_showcase_column' => 'bool',
+        'homes_management_use_favorite_column' => 'bool',
+        'homes_management_use_opportunity_column' => 'bool',
+        'homes_management_use_villa_of_month_column' => 'bool',
+        'homes_management_use_villa_of_day_column' => 'bool',
         'homes_save_incomplete' => 'bool',
         'homes_search_capacity_at_least' => 'bool',
         'homes_meta_title_min_length' => 'int',

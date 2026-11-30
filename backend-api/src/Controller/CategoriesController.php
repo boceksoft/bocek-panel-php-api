@@ -227,7 +227,9 @@ final class CategoriesController extends Controller
             ':canonical' => $canonical
         ]);
         
-        $this->response->success(['message' => 'Kategori eklendi', 'id' => (int) $pdo->lastInsertId()]);
+        $newId = (int) $pdo->lastInsertId();
+        $this->markAstroContentById($pdo, 'category', 'dbo.tip', $newId);
+        $this->response->success(['message' => 'Kategori eklendi', 'id' => $newId]);
     }
 
     /**
@@ -288,6 +290,7 @@ final class CategoriesController extends Controller
         $stmt = $pdo->prepare($sql);
         $stmt->execute($params);
         
+        $this->markAstroContentById($pdo, 'category', 'dbo.tip', $id);
         $this->response->success(['message' => 'Kategori guncellendi']);
     }
 

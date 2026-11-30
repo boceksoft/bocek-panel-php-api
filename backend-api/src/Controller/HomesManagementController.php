@@ -446,6 +446,15 @@ WHERE {$whereSql}
         // Sadece Bizde: ilan detayindaki gibi homes satiri (SELECT *) okunur, kolon adi buyuk/kucuk harf farketmez.
         // [id => ham deger]; kolon homes'ta yoksa anahtar olmaz.
         $onlyUsById = [];
+        // Isaretler kolonu (eski panel emlak_yonetimi.asp isaretleri): config'te acik olanlar ayni satirdan okunur.
+        // Kapali isaret ya da homes'ta olmayan kolon null doner (panelde gosterilmez).
+        $flagKeys = [];
+        foreach (self::HOME_FLAGS as $flagName => $flagColumn) {
+            if ($this->flagEnabled($flagName)) {
+                $flagKeys[$flagName] = strtolower($this->siteColumn($flagColumn, $siteId));
+            }
+        }
+        $flagsById = [];
         $onlyUsIds = array_values(array_filter(array_map(function (array $r): int {
             return (int) ($r['id'] ?? 0);
         }, $rows)));
@@ -456,10 +465,16 @@ WHERE {$whereSql}
                 if (array_key_exists('sadece_bizde', $homeRow)) {
                     $onlyUsById[(int) $homeRow['id']] = $homeRow['sadece_bizde'];
                 }
+                foreach ($flagKeys as $flagName => $flagKey) {
+                    if (array_key_exists($flagKey, $homeRow)) {
+                        $flagsById[(int) $homeRow['id']][$flagName] = (int) $homeRow[$flagKey] === 1;
+                    }
+                }
             }
         }
         foreach ($rows as &$row) {
             $onlyUsRaw = $onlyUsById[(int) ($row['id'] ?? 0)] ?? null;
+            $rowFlags = $flagsById[(int) ($row['id'] ?? 0)] ?? [];
             unset($row['totalCount']);
             // Villa fotograflari yeni CDN yapisinda (/property/small/{villaId}/)
             $imageList = $this->imageList((string) $row['image'], Uploads::homeImageBase($cdnBase, (int) ($row['id'] ?? 0), $this->app));
@@ -504,6 +519,14 @@ WHERE {$whereSql}
                 'showcase' => (bool) $row['showcase'],
                 'favorite' => (bool) $row['favorite'],
                 'opportunity' => (bool) $row['opportunity'],
+                // Isaretler kolonu: config'te kapali veya kolon homes'ta yoksa null (panelde isaret gosterilmez)
+                'flags' => [
+                    'showcase' => $rowFlags['showcase'] ?? null,
+                    'favorite' => $rowFlags['favorite'] ?? null,
+                    'opportunity' => $rowFlags['opportunity'] ?? null,
+                    'villa_of_month' => $rowFlags['villa_of_month'] ?? null,
+                    'villa_of_day' => $rowFlags['villa_of_day'] ?? null,
+                ],
                 'region_id' => (int) $row['region_id'],
                 'region_title' => (string) $row['region_title'],
                 'document_passive' => (int) $row['document_passive'],
@@ -572,6 +595,62 @@ WHERE {$whereSql}
         }
 
         $this->response->success(['id' => $id, 'sort_order' => $sortOrder]);
+    }
+
+    /**
+     * Villa isaretini acar/kapatir (eski panel emlak_yonetimi.asp > $.boceksoft.aktif_pasif):
+     * vitrin, favori, firsat, ayin villasi, gunun villasi. Listedeki ile ayni site kolonu (vitrin, vitrin_s2...) yazilir.
+     *   POST /backend-api/homes-management/flag  { "id": 123, "flag": "villa_of_month", "value": 1, "site": 2 }
+     *
+     * @Post("flag")
+     */
+    public function flag(): void
+    {
+        $id = (int) $this->request->query('id', $this->request->input('id', 0));
+        if ($id <= 0) {
+            throw new \App\Core\HttpException('Gecersiz villa ID', 'VALIDATION', 422);
+        }
+
+        $flags = self::HOME_FLAGS;
+        $flag = (string) $this->request->query('flag', $this->request->input('flag', ''));
+        if (!isset($flags[$flag])) {
+            throw new \App\Core\HttpException('Gecersiz isaret.', 'VALIDATION', 422);
+        }
+        if (!$this->flagEnabled($flag)) {
+            throw new \App\Core\HttpException('Bu isaret ayarlarda kapali.', 'VALIDATION', 422);
+        }
+
+        $raw = $this->request->query('value', $this->request->input('value', null));
+        if ($raw === null || $raw === '') {
+            throw new \App\Core\HttpException('value alani zorunludur.', 'VALIDATION', 422);
+        }
+        $value = in_array(strtolower(trim((string) $raw)), ['1', 'true', 'on', 'yes'], true) ? 1 : 0;
+
+        $siteId = (int) $this->request->query('site', $this->request->input('site', 0));
+        if ($siteId <= 0) {
+            $siteId = $this->siteId();
+        }
+        $column = $this->siteColumn($flags[$flag], $siteId);
+
+        $pdo = $this->db->pdo();
+        if (!$this->homesColumnExists($pdo, $column)) {
+            throw new \App\Core\HttpException("Bu sitede {$column} kolonu yok.", 'VALIDATION', 422);
+        }
+
+        // Varlik kontrolu ayri yapilir: homes'ta trigger varsa UPDATE'in rowCount() degeri guvenilmez.
+        $exists = $pdo->prepare('SELECT COUNT(1) FROM dbo.homes WHERE id = :id');
+        $exists->execute([':id' => $id]);
+        if ((int) $exists->fetchColumn() === 0) {
+            throw new \App\Core\HttpException('Villa bulunamadi.', 'NOT_FOUND', 404);
+        }
+
+        $stmt = $pdo->prepare("UPDATE dbo.homes SET [{$column}] = :v WHERE id = :id");
+        $stmt->execute([':v' => $value, ':id' => $id]);
+
+        $check = $pdo->prepare("SELECT ISNULL([{$column}], 0) FROM dbo.homes WHERE id = :id");
+        $check->execute([':id' => $id]);
+
+        $this->response->success(['id' => $id, 'flag' => $flag, 'value' => (int) $check->fetchColumn() === 1, 'column' => $column]);
     }
 
     /**
@@ -702,6 +781,30 @@ WHERE {$whereSql}
         }
 
         $this->response->success(['id' => $id, 'active' => $current === 1, 'column' => $column, 'redirect' => $redirect]);
+    }
+
+    /**
+     * Isaret adi => homes kolonu (site soneki siteColumn ile eklenir).
+     */
+    private const HOME_FLAGS = [
+        'showcase' => 'vitrin',
+        'favorite' => 'favori',
+        'opportunity' => 'firsat',
+        'villa_of_month' => 'ayinVillasi',
+        'villa_of_day' => 'gununVillasi',
+    ];
+
+    /**
+     * Isaret config'te acik mi (homes_management_use_{isaret}_column; varsayilan kapali).
+     */
+    private function flagEnabled(string $flag): bool
+    {
+        $value = $this->app['homes_management_use_' . $flag . '_column'] ?? false;
+        if (is_bool($value)) {
+            return $value;
+        }
+
+        return filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) === true;
     }
 
     private function homesColumnExists(PDO $pdo, string $column): bool
