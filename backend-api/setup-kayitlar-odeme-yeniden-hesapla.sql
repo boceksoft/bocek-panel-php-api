@@ -159,6 +159,11 @@ CROSS APPLY (SELECT
     spSite    = isnull(TRY_CONVERT(money, replace(s.splitSite, ',', '.')), 0),
     spOwner   = isnull(TRY_CONVERT(money, replace(s.splitOwner, ',', '.')), 0),
     spHakedis = isnull(TRY_CONVERT(money, replace(s.splitHakedis, ',', '.')), 0)
+) m0
+/* eskifiyat toplamdan kucukse indirim yok: satis = toplam (trigger ile ayni, 30.11.2026 #99207) */
+CROSS APPLY (SELECT
+    satis_m   = case when m0.satis_m < m0.toplam_m then m0.toplam_m else m0.satis_m end,
+    m0.toplam_m, m0.onodeme_m, m0.kalan_m, m0.ekstra_m, m0.spSite, m0.spOwner, m0.spHakedis
 ) m
 CROSS APPLY (SELECT ind0 = m.satis_m - m.toplam_m) i0
 CROSS APPLY (SELECT ind = case when i0.ind0 = -1 or i0.ind0 = 1 then 0 else i0.ind0 end) i

@@ -4571,6 +4571,10 @@ BEGIN
             DECLARE @NEWelektrik money          = (case when isnumeric(@elektrik)=1 then cast(@elektrik as money) else 0 end);
             DECLARE @NEWisitma money            = (case when isnumeric(@isitma)=1 then cast(@isitma as money) else 0 end);
 
+            /* eskifiyat toplamdan kucukse indirim yok (30.11.2026, villavillam #99207): panelde villa / tarih degisince
+               toplam yeniden hesaplaniyor, eskifiyat eski (indirimli rezervasyonun liste fiyati) kaliyordu. Eksi indirim
+               indirim_site olarak kardan dusulunce kar sisiyor, ev sahibi hakedisi eksiye dusuyordu. */
+            if @NEWsatisbedeli < @NEWtoplamtutar SET @NEWsatisbedeli = @NEWtoplamtutar;
             SET @indirim                        = @NEWsatisbedeli-@NEWtoplamtutar;
             SET @indirim                        = (case when @indirim=-1 or @indirim=1 then 0 else @indirim end);
 
