@@ -50,6 +50,11 @@ return [
     // Villa Kiralama > Config ekranindan degistirilir.
     'destinations_image_upload' => false,
 
+    // true: Ilanlar > Bolge Yonetimi detayinda "Kisa Aciklama" alani gosterilir; destinations.kisa_aciklama kolonundan
+    // okunur ve ona yazilir (kolon yoksa alan yine gizli). false (varsayilan): alan yok, kolona dokunulmaz.
+    // Villa Kiralama > Config ekranindan degistirilir.
+    'destinations_short_description' => false,
+
     // Ilan detayinda (yeni ilan / duzenleme) gosterilecek site-ozel ek homes alanlari. Her panelde olmayan alanlar
     // oldugu icin varsayilan bos; Villa Kiralama > Config ekranindan secilir. Katalog: src/Support/HomesExtraFields.php
     // takvimadi, orj_ad, ekstra, rez_takibi, rez_takip_yeri, rez_takip_yeri_adi, oda_sayisi, m2, kat_sayisi,
@@ -535,6 +540,7 @@ return [
         'homes_empty_seasons' => 'array',
         'homes_image_property_urls' => 'bool',
         'destinations_image_upload' => 'bool',
+        'destinations_short_description' => 'bool',
         'homes_discount_type' => 'bool',
         'homes_discount_types' => 'array',
         'guest_movements_home_id_column' => 'bool',
