@@ -20,6 +20,9 @@ use App\Support\Uploads;
  */
 final class HomesController extends Controller
 {
+    /** Listede gosterilen fiyatin (konaklama + temizlik ucreti) TL karsiligi; fiyata gore siralamada kullanilir. */
+    private const PRICE_SORT_SQL = '((fiyatlar_num.sqfiyat + ISNULL(cleaning_fee.val, 0)) * rate_num.rate)';
+
     /**
      * @Get
      * @query site int Site kimliği
@@ -965,11 +968,14 @@ WHERE " . (empty($c['includeInactive']) ? "h.aktif{$c['dbt']} = 1" : (empty($c['
             case 2:
                 $clause = $orderByEk . $gelismis . ' h.id DESC';
                 break;
+            // Fiyata gore siralama: kullanici fiyat sirasi istedi; once kisi (orderByEk) ya da "sadece bizde" boslugu
+            // (gelismis) ile gruplamak fiyatlari karisik gosteriyordu. Listede gosterilen tutarin (konaklama + temizlik)
+            // TL karsiligina gore siralanir; boylece farkli dovizdeki villalar da dogru sirada gelir.
             case 3:
-                $clause = $orderByEk . $gelismis . ' fiyatlar_num.sqfiyat * rate_num.rate ASC';
+                $clause = ' ' . self::PRICE_SORT_SQL . ' ASC';
                 break;
             case 4:
-                $clause = $orderByEk . $gelismis . ' fiyatlar_num.sqfiyat * rate_num.rate DESC';
+                $clause = ' ' . self::PRICE_SORT_SQL . ' DESC';
                 break;
             case 5:
                 $clause = $gelismis . ' h.kisi ASC, h.siralama ASC';
