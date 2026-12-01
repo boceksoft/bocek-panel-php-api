@@ -55,6 +55,12 @@ return [
     // Villa Kiralama > Config ekranindan degistirilir.
     'destinations_short_description' => false,
 
+    // true (varsayilan): SEO bolumlerinde "Anahtar Kelimeler" (meta keywords) alani gosterilir ve SEO puanina sayilir.
+    // false: alan panelde hic yokmus gibi davranir: ilan / bolge / kategori / sayfa / blog SEO bolumlerinde ve toplu
+    // duzenlemede gosterilmez, SEO puanina (homes.seo_yuzdesi, bkz. src/Support/HomesSeoScore.php) ve tamamlanma
+    // durumuna sayilmaz. Kayitli keywords degerlerine dokunulmaz. Villa Kiralama > Config ekranindan degistirilir.
+    'seo_meta_keywords' => true,
+
     // Ilan detayinda (yeni ilan / duzenleme) gosterilecek site-ozel ek homes alanlari. Her panelde olmayan alanlar
     // oldugu icin varsayilan bos; Villa Kiralama > Config ekranindan secilir. Katalog: src/Support/HomesExtraFields.php
     // takvimadi, orj_ad, ekstra, rez_takibi, rez_takip_yeri, rez_takip_yeri_adi, oda_sayisi, m2, kat_sayisi,
@@ -541,6 +547,7 @@ return [
         'homes_image_property_urls' => 'bool',
         'destinations_image_upload' => 'bool',
         'destinations_short_description' => 'bool',
+        'seo_meta_keywords' => 'bool',
         'homes_discount_type' => 'bool',
         'homes_discount_types' => 'array',
         'guest_movements_home_id_column' => 'bool',

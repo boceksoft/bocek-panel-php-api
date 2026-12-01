@@ -85,6 +85,7 @@ final class HomesCompletion
         $seasonHomes = $hasCompletion ? self::homesWithSeasons($pdo, $homeId) : [];
         $imageCounts = $hasCompletion ? self::imageCounts($pdo, $homeId) : [];
         $nameColumns = HomesCode::nameColumns($app);
+        $useKeywords = HomesSeoScore::keywordsEnabled($app);
 
         $select = [];
         foreach (self::existingColumns($pdo) as $column) {
@@ -121,7 +122,7 @@ final class HomesCompletion
                 }
             }
             if ($hasSeo) {
-                $seo = HomesSeoScore::score($row, $nameColumns);
+                $seo = HomesSeoScore::score($row, $nameColumns, $useKeywords);
                 if ($row['stored_seo'] === null || (int) $row['stored_seo'] !== $seo) {
                     $seoChanges[$id] = $seo;
                 }
