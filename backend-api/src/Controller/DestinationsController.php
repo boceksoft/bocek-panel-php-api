@@ -67,9 +67,10 @@ final class DestinationsController extends Controller
             'destinations' => $rows,
             // Panel bolge gorseli alanini sadece imageUpload true ise gosterir.
             'imageUpload' => $this->imageUploadEnabled($pdo),
-            // Panel kisa aciklama alanini sadece shortDescription true ise gosterir.
-            'shortDescription' => !empty($this->app['destinations_short_description'])
-                && in_array('kisa_aciklama', $this->existingFields($pdo), true),
+            // Panel kisa aciklama alanini config acikken gosterir; kolon yoksa (shortDescriptionColumn false)
+            // alani kilitli gosterip kolonun eksik oldugunu yazar.
+            'shortDescription' => !empty($this->app['destinations_short_description']),
+            'shortDescriptionColumn' => in_array('kisa_aciklama', $this->existingFields($pdo), true),
             'imageBase' => Uploads::cdnDomain() . '/uploads/',
         ]);
     }
