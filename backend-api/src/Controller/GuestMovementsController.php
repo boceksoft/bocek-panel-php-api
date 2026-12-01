@@ -26,7 +26,7 @@ final class GuestMovementsController extends Controller
      * @query site int Site kimligi, varsayilan 1
      * @query kelime string Villa, musteri veya telefon aramasi
      * @query search string Villa, musteri veya telefon aramasi
-     * @query satis int Satis kanali filtresi: 0 = Site (kanal 0/NULL), 1 = AirBnb, 2 = Vrbo (bos = tumu)
+     * @query satis int Satis kanali filtresi: 0 = Site (kanal 0/NULL), diger = satis_kanallari.id (bos = tumu)
      */
     public function index(): void
     {
@@ -144,7 +144,8 @@ final class GuestMovementsController extends Controller
     }
 
     /**
-     * satis parametresi: sadece 0 (Site), 1 (AirBnb) ve 2 (Vrbo) desteklenir. Gonderilmezse null (filtre yok).
+     * satis parametresi: 0 = Site (kanal 0/NULL), diger sayilar satis_kanallari.id. Gonderilmezse null (filtre yok).
+     * satis_kanallari tablosunda olmayan id gonderilirse 422 doner.
      */
     private function salesChannelFilter(): ?int
     {
@@ -152,11 +153,23 @@ final class GuestMovementsController extends Controller
         if ($value === '') {
             return null;
         }
-        if (!in_array($value, ['0', '1', '2'], true)) {
-            throw new HttpException('satis 0 (Site), 1 (AirBnb) veya 2 (Vrbo) olmali.', 'VALIDATION_ERROR', 422);
+        if (preg_match('/^\d+$/', $value) !== 1) {
+            throw new HttpException('satis 0 (Site) veya satis_kanallari id olmali.', 'VALIDATION_ERROR', 422);
         }
 
-        return (int) $value;
+        $channelId = (int) $value;
+        if ($channelId === 0) {
+            return 0;
+        }
+
+        $stmt = $this->db->pdo()->prepare('SELECT COUNT(*) FROM satis_kanallari WHERE id = :id');
+        $stmt->bindValue(':id', $channelId, PDO::PARAM_INT);
+        $stmt->execute();
+        if ((int) $stmt->fetchColumn() === 0) {
+            throw new HttpException('satis kanali bulunamadi: ' . $channelId, 'VALIDATION_ERROR', 422);
+        }
+
+        return $channelId;
     }
 
     private function hasSiteParam(): bool
