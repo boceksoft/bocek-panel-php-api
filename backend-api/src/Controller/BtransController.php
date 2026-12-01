@@ -30,7 +30,7 @@ final class BtransController extends Controller
 {
     /**
      * true: B sitesinin Btrans_SQL.asp / btrans.asp kuralları (sanal POS ve kanun7464 yok, LEFT JOIN kullanici,
-     * evkodu = btrans_property_code_prefix + '-' + id, komisyon = h.kazancorani, rezervasyon para birimi k.doviz, COLLATE DATABASE_DEFAULT).
+     * evkodu = btrans_property_code_prefix + '-' + id (önek boşsa yalnızca id), komisyon = h.kazancorani, rezervasyon para birimi k.doviz, COLLATE DATABASE_DEFAULT).
      * false: A sitesinin (Panel-kodlari) kuralları.
      */
     private const USE_SITE_B_RULES = true;
@@ -966,7 +966,9 @@ final class BtransController extends Controller
             ? "REPLACE(g.domain, '.10-40-1-23.bocek.com.tr', '') + '/' + h.url"
             : "REPLACE(g.domain, 'web.', 'www.') + '/' + h.url";
         $evKoduSelect = $b
-            ? "N'" . $this->propertyCodePrefix() . "-' + CONVERT(nvarchar(20), h.id)"
+            ? ($this->propertyCodePrefix() !== ''
+                ? "N'" . $this->propertyCodePrefix() . "-' + CONVERT(nvarchar(20), h.id)"
+                : 'CONVERT(nvarchar(20), h.id)')
             : 'h.evkodu';
         $toplamTutarSelect = $b ? $cleanTutar : "REPLACE({$cleanTutar}, ',', '.')";
 
@@ -1098,13 +1100,12 @@ final class BtransController extends Controller
     }
 
     /**
-     * Taşınmaz kodu öneki (config: btrans_property_code_prefix, varsayılan 'XX').
+     * Taşınmaz kodu öneki (config: btrans_property_code_prefix). Boşsa önek kullanılmaz, kod yalnızca h.id olur.
      * SQL'e literal olarak girdiği için yalnızca harf, rakam, '_' ve '-' bırakılır.
      */
     private function propertyCodePrefix(): string
     {
-        $prefix = preg_replace('/[^A-Za-z0-9_-]/', '', (string) ($this->app['btrans_property_code_prefix'] ?? ''));
-        return $prefix !== '' ? $prefix : 'XX';
+        return (string) preg_replace('/[^A-Za-z0-9_-]/', '', (string) ($this->app['btrans_property_code_prefix'] ?? ''));
     }
 
     /**
@@ -1199,6 +1200,34 @@ final class BtransController extends Controller
     }
 
     /**
+     * Bölge (destinations.baslik) adından "Kiralık" ve "Villa" kelimelerini çıkarır
+     * (örn. "Kalkan Kiralık Villa" -> "Kalkan"). Büyük/küçük harf ve Türkçe i/ı farkı gözetilmez;
+     * "Villalar", "Villaları" gibi çoğul halleri de silinir. Kelime içindeki geçişlere dokunmaz ("Villaköy" kalır).
+     */
+    private function cleanDestinationTitle($value): string
+    {
+        $text = trim((string) $value);
+        if ($text === '') {
+            return '';
+        }
+
+        $cleaned = preg_replace(
+            '/(?<!\p{L})(?:k[iıİI]ral[iıİI]k|v[iıİI]lla(?:lar(?:[iıİI])?)?)(?!\p{L})/iu',
+            '',
+            $text
+        );
+        if ($cleaned === null) {
+            return $text;
+        }
+
+        // Kalan boşlukları ve uçta kalan ayraçları (&, -, /, ,) temizle.
+        $cleaned = preg_replace('/\s+/u', ' ', $cleaned);
+        $cleaned = trim((string) $cleaned, " \t\n\r\0\x0B&-/,");
+
+        return $cleaned !== '' ? $cleaned : $text;
+    }
+
+    /**
      * Veritabanı satırını temiz formatlı diziye çevirir.
      */
     private function formatRecordRow(array $row): array
@@ -1217,9 +1246,9 @@ final class BtransController extends Controller
             'ulke' => 'Türkiye',
             'ilKod' => trim((string) ($row['ilkod'] ?? '')),
             'ilceKod' => trim((string) ($row['ilcekod'] ?? '')),
-            'mahalle' => trim((string) ($row['bolgebaslik'] ?? '')),
+            'mahalle' => $this->cleanDestinationTitle($row['bolgebaslik'] ?? ''),
             'cadde' => trim((string) ($row['btrans_cadde'] ?? '')),
-            'sokak' => trim((string) ($row['btrans_sokak'] ?? '')),
+            'sokak' => $this->cleanDestinationTitle($row['btrans_sokak'] ?? ''),
             'disKapiNo' => trim((string) ($row['btrans_dis_kapi_no'] ?? '')),
             'icKapiNo' => trim((string) ($row['btrans_ic_kapi_no'] ?? '')),
             'imarPlaniIcinde' => trim((string) ($row['btrans_imar_plani_icinde'] ?? '')),

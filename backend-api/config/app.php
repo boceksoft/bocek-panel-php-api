@@ -159,9 +159,9 @@ return [
     'gavel_duration_column' => 'belgeSuresiTipi',
 
     // BTRANS taşınmaz kodu öneki (XML <siteKodu>, liste ve Excel'deki "Taşınmazın Sitedeki Kodu").
-    // Kod = önek + '-' + homes.id  (örn. 'EK' -> 'EK-123'). Yalnızca harf, rakam, '_' ve '-' kullanılır.
-    // Siteye göre app.local.php içinde ya da Config ekranından değiştirilir.
-    'btrans_property_code_prefix' => 'XX',
+    // Kod = önek + '-' + homes.id  (örn. 'EK' -> 'EK-123'). Boş bırakılırsa önek eklenmez, kod yalnızca homes.id olur.
+    // Yalnızca harf, rakam, '_' ve '-' kullanılır. Siteye göre app.local.php içinde ya da Config ekranından değiştirilir.
+    'btrans_property_code_prefix' => '',
 
     // Ozel listelerin (CustomList) sayfasinin acildigi sayfalar.cat degeri (eski panel CustomListAdd).
     // Panel site 3 icin 436, digerleri icin 391 kullanir; farkli sitede app.local.php icinde override edilir.
