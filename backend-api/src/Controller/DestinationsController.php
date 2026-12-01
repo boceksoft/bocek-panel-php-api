@@ -17,7 +17,7 @@ final class DestinationsController extends Controller
         // Bolge gorseli (uploads/ altindaki dosya adi). Sadece config destinations_image_upload acikken yazilir.
         'resim' => 'string',
         // Bolge kisa aciklamasi. Sadece config destinations_short_description acikken yazilir.
-        'kisaicerik' => 'string',
+        'kisa_icerik' => 'string',
     ];
 
     private const IMAGE_TYPES = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp', 'image/gif' => 'gif'];
@@ -70,7 +70,7 @@ final class DestinationsController extends Controller
             // Panel kisa aciklama alanini config acikken gosterir; kolon yoksa (shortDescriptionColumn false)
             // alani kilitli gosterip kolonun eksik oldugunu yazar.
             'shortDescription' => !empty($this->app['destinations_short_description']),
-            'shortDescriptionColumn' => in_array('kisaicerik', $this->existingFields($pdo), true),
+            'shortDescriptionColumn' => in_array('kisa_icerik', $this->existingFields($pdo), true),
             'imageBase' => Uploads::cdnDomain() . '/uploads/',
         ]);
     }
@@ -204,12 +204,12 @@ final class DestinationsController extends Controller
         ], 201);
     }
 
-    // Tabloda olmayan kolonlar ve config'i kapali alanlar (resim, kisaicerik) yazilmaz.
+    // Tabloda olmayan kolonlar ve config'i kapali alanlar (resim, kisa_icerik) yazilmaz.
     private function writableValues(PDO $pdo, array $values): array
     {
         $values = array_intersect_key($values, array_flip($this->existingFields($pdo)));
         if (empty($this->app['destinations_image_upload'])) unset($values['resim']);
-        if (empty($this->app['destinations_short_description'])) unset($values['kisaicerik']);
+        if (empty($this->app['destinations_short_description'])) unset($values['kisa_icerik']);
         if (isset($values['resim']) && (strpos($values['resim'], '..') !== false || mb_strlen($values['resim']) > 255)) {
             throw new HttpException('Gecersiz gorsel adi.', 'VALIDATION', 422);
         }

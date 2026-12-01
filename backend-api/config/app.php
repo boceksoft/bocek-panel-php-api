@@ -50,7 +50,7 @@ return [
     // Villa Kiralama > Config ekranindan degistirilir.
     'destinations_image_upload' => false,
 
-    // true: Ilanlar > Bolge Yonetimi detayinda "Kisa Aciklama" alani gosterilir; destinations.kisaicerik kolonundan
+    // true: Ilanlar > Bolge Yonetimi detayinda "Kisa Aciklama" alani gosterilir; destinations.kisa_icerik kolonundan
     // okunur ve ona yazilir (kolon yoksa alan yine gizli). false (varsayilan): alan yok, kolona dokunulmaz.
     // Villa Kiralama > Config ekranindan degistirilir.
     'destinations_short_description' => false,
