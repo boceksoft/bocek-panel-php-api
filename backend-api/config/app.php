@@ -178,6 +178,9 @@ return [
     // Panel site 3 icin 436, digerleri icin 391 kullanir; farkli sitede app.local.php icinde override edilir.
     'custom_list_page_category' => 391,
     'custom_list_page_categories' => [3 => 436],
+    // Filtreli ozel liste (CustomList.FilterJson) acik olan site id'leri; true tum siteler. Sitenin API'si de
+    // FilterJson'u okumali (hepsivilla-api app/helper/custom-list-filter.php), yoksa liste sitede bos gorunur.
+    'custom_list_filter_sites' => [],
 
     // IIS hata sayfalarını yutmasın diye her yanıtı HTTP 200 döndür.
     // Standart HTTP kodlarına dönmek için false yap.
