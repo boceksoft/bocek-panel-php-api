@@ -28,15 +28,17 @@ use ZipArchive;
  */
 final class BtransController extends Controller
 {
-    /**
-     * true: B sitesinin Btrans_SQL.asp / btrans.asp kuralları (sanal POS ve kanun7464 yok, LEFT JOIN kullanici,
-     * evkodu = btrans_property_code_prefix + '-' + id (önek boşsa yalnızca id), komisyon = h.kazancorani, rezervasyon para birimi k.doviz, COLLATE DATABASE_DEFAULT).
-     * false: A sitesinin (Panel-kodlari) kuralları.
+    /*
+     * Sorgu B sitesinin Btrans_SQL.asp / btrans.asp kurallarını kullanır (sanal POS filtresi yok, LEFT JOIN kullanici,
+     * evkodu = btrans_property_code_prefix + '-' + id (önek boşsa yalnızca id), komisyon = h.kazancorani,
+     * rezervasyon para birimi k.doviz, COLLATE DATABASE_DEFAULT).
      */
-    private const USE_SITE_B_RULES = true;
 
     /** @var bool|null */
-    private $hasFnTemizle = null; 
+    private $hasFnTemizle = null;
+
+    /** @var bool|null dbo.kanun7464 (Gavel belge) tablosu var mı (istek boyunca bir kez bakılır) */
+    private $hasKanunTable = null;
 
     /**
      * Kaydedilen BTRANS dosyaları listesi.
@@ -264,7 +266,6 @@ final class BtransController extends Controller
      * @query perPage int Sayfa başına kayıt sayısı (varsayılan: 300)
      * @query hashurl string Kaydedilmiş bir BTRANS dosyasına ait kayıtları getirmek için hashurl
      * @query gavel int 0 = Tümü (varsayılan), 1 = Belgeli, 2 = Belgesiz
-     * @query sanal_pos string Gizlenecek sanal POS id'leri, virgülle ayrılmış (0 = hiçbirini gizleme)
      */
     public function records(): void
     {
@@ -293,7 +294,6 @@ final class BtransController extends Controller
         $page = max(1, (int) ($this->request->query('page') ?? $this->request->query('s', 1)));
         $perPage = max(1, min(1000, (int) ($this->request->query('perPage', 300))));
         $gavel = trim((string) ($this->request->query('gavel') ?? '0'));
-        $sanalPos = $this->request->query('sanal_pos') ?? $this->request->query('sanalPos') ?? '';
 
         $monthStr = str_pad((string) $month, 2, '0', STR_PAD_LEFT);
         $periodStart = '01/' . $monthStr . '/' . $year;
@@ -311,11 +311,9 @@ final class BtransController extends Controller
             }
         }
 
-        // btrans.asp filtreleri: sanal_pos (gizlenecek POS'lar) ve gavel (belgeli/belgesiz)
-        // B sitesinde bu filtreler yok (kanun7464 join'i de yok).
-        if (!self::USE_SITE_B_RULES) {
-            $sqlEkVeri = $this->buildSanalPosFilter($sanalPos) . $sqlEkVeri . $this->buildGavelFilter($gavel);
-        }
+        // btrans.asp gavel filtresi (belgeli/belgesiz).
+        $gavel = $this->normalizeGavel($pdo, $gavel);
+        $sqlEkVeri .= $this->buildGavelFilter($gavel);
 
         $company = $this->companySettings($pdo);
         $totalCount = $this->countPeriodRecords($pdo, $periodStart, $periodEnd, $sqlEkVeri);
@@ -332,8 +330,7 @@ final class BtransController extends Controller
                 'endDate' => date('Y-m-t', strtotime(sprintf('%04d-%02d-01', $year, $month))),
             ],
             'filters' => [
-                'gavel' => in_array($gavel, ['1', '2'], true) ? $gavel : '0',
-                'sanalPos' => $this->parseSanalPosIds($sanalPos),
+                'gavel' => $gavel,
             ],
             'suggestedFileName' => $year . $monthStr . '-' . $page . '-' . $this->randomHash(24),
             'meta' => [
@@ -477,8 +474,17 @@ final class BtransController extends Controller
             $sqlEkVeri = ' and k.id in(' . implode(',', $idList) . ')';
         }
 
-        // Toplam kayıt sayısı (filtresiz)
-        $totalOriginal = $this->countPeriodRecords($pdo, $periodStart, $periodEnd, '');
+        // Seçim yoksa (tüm dönem) records ekranındaki gavel filtresi aynen uygulanır.
+        $gavelFilter = $this->buildGavelFilter($this->normalizeGavel(
+            $pdo,
+            $this->request->input('gavel') ?? $this->request->query('gavel') ?? '0'
+        ));
+        if (!$isEmptyFile && empty($idList)) {
+            $sqlEkVeri .= $gavelFilter;
+        }
+
+        // Toplam kayıt sayısı (gavel filtresi dışında filtresiz)
+        $totalOriginal = $this->countPeriodRecords($pdo, $periodStart, $periodEnd, $gavelFilter);
         $originalProcessCount = ($originalProcessInput !== null && is_numeric($originalProcessInput))
             ? (int) $originalProcessInput
             : $totalOriginal;
@@ -935,42 +941,26 @@ final class BtransController extends Controller
             ? "REPLACE(dbo.fnTemizle(REPLACE(k.on_odeme, '.', ',')), ',', '.')"
             : "REPLACE(REPLACE(ISNULL(k.on_odeme, '0'), '.', ''), ',', '.')";
 
-        // Komisyon oranı: eski sorguda virgül tamamen siliniyor (replace(...,',',''))
-        $rawTutar = $hasFn
-            ? "REPLACE(dbo.fnTemizle(REPLACE(k.toplam_tutar, '.', ',')), ',', '')"
-            : "REPLACE(REPLACE(ISNULL(k.toplam_tutar, '0'), '.', ''), ',', '')";
-        $rawOnOdeme = $hasFn
-            ? "REPLACE(dbo.fnTemizle(REPLACE(k.on_odeme, '.', ',')), ',', '')"
-            : "REPLACE(REPLACE(ISNULL(k.on_odeme, '0'), '.', ''), ',', '')";
-
         $evSahibiOdeme = "CONVERT(money, {$moneyOnOdeme}) - CONVERT(money, {$moneyTutar}) / 100 * h.kazancorani";
 
-        // A / B sitesi farkları
-        $b = self::USE_SITE_B_RULES;
-        $col = $b ? ' COLLATE DATABASE_DEFAULT' : '';
-        $userJoin = $b ? 'LEFT JOIN' : 'INNER JOIN';
-        $kanunJoin = $b ? '' : 'LEFT JOIN dbo.kanun7464 kanun ON kanun.homeId = h.id';
-        $virtualPosWhere = $b ? '' : 'AND (((NOT k.VirtualPosId = 1 AND NOT k.VirtualPosId = 2) AND k.odeme = 1) OR NOT k.odeme = 1)';
-        $gavelBelgeNoSelect = $b ? 'CAST(NULL AS nvarchar(50)) AS gavelBelgeNo' : 'kanun.gavelBelgeNo';
+        // Btrans_SQL (B sitesi) kuralları
+        $col = ' COLLATE DATABASE_DEFAULT';
+        $userJoin = 'LEFT JOIN';
+        // Gavel (kanun7464): tablo varsa join edilir (gavel filtresi ve belge no için).
+        $hasKanun = $this->hasKanunTable($pdo);
+        $kanunJoin = $hasKanun ? 'LEFT JOIN dbo.kanun7464 kanun ON kanun.homeId = h.id' : '';
+        $gavelBelgeNoSelect = $hasKanun ? 'kanun.gavelBelgeNo AS gavelBelgeNo' : 'CAST(NULL AS nvarchar(50)) AS gavelBelgeNo';
         $odemeTarihiDefault = "ISNULL(ISNULL(REPLACE(k.btrans_odeme_tarihi, '-', ''), REPLACE(CONVERT(varchar(10), DATEADD(day, 1, ISNULL(TRY_CONVERT(date, k.rez_tarihi, 103), TRY_CONVERT(date, k.rez_tarihi))), 120), '-', '')), '10000101')";
-        $odemeTarihiSelect = $b
-            ? "CASE WHEN k.btrans_odeme_tarihi = '' THEN '19000101' ELSE {$odemeTarihiDefault} END"
-            : $odemeTarihiDefault;
-        $komisyonSelect = $b
-            ? "ISNULL(ISNULL(k.btrans_komisyon_orani, h.kazancorani), '0')"
-            : "ISNULL(ISNULL(k.btrans_komisyon_orani, CONVERT(int, (CONVERT(money, {$rawOnOdeme}) * 100) / NULLIF(CONVERT(money, {$rawTutar}), 0))), '0')";
-        // B: 1'den küçük tutar 0'a çekilmiyor
-        $evSahibiOdemeSelect = $b ? $evSahibiOdeme : "CASE WHEN ({$evSahibiOdeme}) < 1 THEN 0 ELSE {$evSahibiOdeme} END";
-        $domainSelect = $b ? 'g.domain' : "REPLACE(g.domain, 'web.', 'www.')";
-        $urlSelect = $b
-            ? "REPLACE(g.domain, '.10-40-1-23.bocek.com.tr', '') + '/' + h.url"
-            : "REPLACE(g.domain, 'web.', 'www.') + '/' + h.url";
-        $evKoduSelect = $b
-            ? ($this->propertyCodePrefix() !== ''
-                ? "N'" . $this->propertyCodePrefix() . "-' + CONVERT(nvarchar(20), h.id)"
-                : 'CONVERT(nvarchar(20), h.id)')
-            : 'h.evkodu';
-        $toplamTutarSelect = $b ? $cleanTutar : "REPLACE({$cleanTutar}, ',', '.')";
+        $odemeTarihiSelect = "CASE WHEN k.btrans_odeme_tarihi = '' THEN '19000101' ELSE {$odemeTarihiDefault} END";
+        $komisyonSelect = "ISNULL(ISNULL(k.btrans_komisyon_orani, h.kazancorani), '0')";
+        // 1'den küçük tutar 0'a çekilmiyor
+        $evSahibiOdemeSelect = $evSahibiOdeme;
+        $domainSelect = 'g.domain';
+        $urlSelect = "REPLACE(g.domain, '.10-40-1-23.bocek.com.tr', '') + '/' + h.url";
+        $evKoduSelect = $this->propertyCodePrefix() !== ''
+            ? "N'" . $this->propertyCodePrefix() . "-' + CONVERT(nvarchar(20), h.id)"
+            : 'CONVERT(nvarchar(20), h.id)';
+        $toplamTutarSelect = $cleanTutar;
 
         // Eski sorguda ORDER BY yok; SQL Server kayıtları k.rez_tarihi aralık filtresi
         // nedeniyle giriş tarihine göre döndürüyor. Aynı sıra (ve aynı sayfa bölünmesi) için.
@@ -994,7 +984,6 @@ final class BtransController extends Controller
         {$kanunJoin}
         OUTER APPLY (SELECT TOP 1 * FROM dbo.hesaplar WHERE hesaplar.kullanici = h.evsahibi) AS he
         WHERE dolu.durum = 3
-          {$virtualPosWhere}
           AND (CASE
                 WHEN TRY_CONVERT(date, k.rez_tarihi, 103) IS NOT NULL THEN TRY_CONVERT(date, k.rez_tarihi, 103)
                 WHEN TRY_CONVERT(date, k.rez_tarihi, 104) IS NOT NULL THEN TRY_CONVERT(date, k.rez_tarihi, 104)
@@ -1109,39 +1098,22 @@ final class BtransController extends Controller
     }
 
     /**
-     * sanal_pos parametresini sayısal POS id listesine çevirir.
-     * "0" seçiliyse (Hiçbirini gizleme) boş liste döner.
-     *
-     * @param mixed $sanalPos virgülle ayrılmış metin veya dizi
-     * @return int[]
+     * gavel parametresini '0' | '1' | '2' yapar. 1/2 istenip kanun7464 tablosu yoksa 422 döner.
      */
-    private function parseSanalPosIds($sanalPos): array
+    private function normalizeGavel(PDO $pdo, $gavel): string
     {
-        $parts = is_array($sanalPos) ? $sanalPos : explode(',', (string) $sanalPos);
-        $ids = [];
-        foreach ($parts as $part) {
-            $part = trim((string) $part);
-            if ($part === '' || !ctype_digit($part)) {
-                continue;
-            }
-            if ((int) $part === 0) {
-                return [];
-            }
-            $ids[] = (int) $part;
+        $gavel = trim((string) $gavel);
+        if (!in_array($gavel, ['1', '2'], true)) {
+            return '0';
         }
-
-        return array_values(array_unique($ids));
-    }
-
-    /**
-     * Btrans_SQL.asp: seçili sanal POS'ları listeden çıkarır (havale vb. NULL kayıtlar kalır).
-     *
-     * @param mixed $sanalPos
-     */
-    private function buildSanalPosFilter($sanalPos): string
-    {
-        $ids = $this->parseSanalPosIds($sanalPos);
-        return $ids ? ' AND ISNULL(k.VirtualPosId, 0) NOT IN (' . implode(',', $ids) . ') ' : '';
+        if (!$this->hasKanunTable($pdo)) {
+            throw new HttpException(
+                'Gavel filtresi kullanılamıyor: bu sitede dbo.kanun7464 tablosu yok.',
+                'GAVEL_NOT_SUPPORTED',
+                422
+            );
+        }
+        return $gavel;
     }
 
     /**
@@ -1264,10 +1236,8 @@ final class BtransController extends Controller
             'rezervasyonBasTar' => $this->formatDate8($row['btrans_baslangic_tarihi'] ?? null),
             'rezervasyonBitTar' => $this->formatDate8($row['btrans_bitis_tarihi'] ?? null),
             'toplamTutar' => trim((string) ($row['toplam_tutar'] ?? '0')),
-            // A sitesi btrans_para_birimi, B sitesi k.doviz (parabirimi) kullanıyor
-            'paraBirimi' => self::USE_SITE_B_RULES
-                ? (trim((string) ($row['parabirimi'] ?? '')) ?: 'TRY')
-                : trim((string) ($row['btrans_para_birimi'] ?? 'TRY')),
+            // Rezervasyon para birimi k.doviz (parabirimi)
+            'paraBirimi' => trim((string) ($row['parabirimi'] ?? '')) ?: 'TRY',
             'doviz' => trim((string) ($row['parabirimi'] ?? '')),
             'odemeBilgisi' => trim((string) ($row['btrans_odeme_bilgisi'] ?? '2')),
             'odemeYontemi' => trim((string) ($row['btrans_odeme_yontemi'] ?? '4')),
@@ -1908,6 +1878,25 @@ final class BtransController extends Controller
         }
 
         return $this->hasFnTemizle;
+    }
+
+    /**
+     * dbo.kanun7464 (Gavel belge bilgileri) tablosunun varlığını kontrol eder.
+     */
+    private function hasKanunTable(PDO $pdo): bool
+    {
+        if ($this->hasKanunTable !== null) {
+            return $this->hasKanunTable;
+        }
+
+        try {
+            $stmt = $pdo->query("SELECT 1 FROM sys.objects WHERE object_id = OBJECT_ID(N'dbo.kanun7464') AND type = N'U'");
+            $this->hasKanunTable = (bool) ($stmt && $stmt->fetchColumn());
+        } catch (\Throwable $e) {
+            $this->hasKanunTable = false;
+        }
+
+        return $this->hasKanunTable;
     }
 
     /**
