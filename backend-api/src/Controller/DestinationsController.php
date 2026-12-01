@@ -224,8 +224,11 @@ final class DestinationsController extends Controller
     // Eski kurulumlarda destinations tablosunda olmayan kolonlar sorguyu bozmasin.
     private function existingFields(PDO $pdo): array
     {
-        $stmt = $pdo->query("SELECT LOWER(COLUMN_NAME) AS c FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = 'dbo' AND TABLE_NAME = 'destinations'");
-        $present = array_column($stmt->fetchAll(), 'c');
+        // LOWER() SQL'de yapilmaz: Turkce collation'da 'I' -> 'ı' olur; kucuk harfe cevirme PHP'de (ASCII).
+        $stmt = $pdo->query("SELECT COLUMN_NAME AS c FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = 'dbo' AND TABLE_NAME = 'destinations'");
+        $present = array_map(static function ($c): string {
+            return strtr((string) $c, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz');
+        }, array_column($stmt->fetchAll(), 'c'));
         return array_values(array_filter(array_keys(self::FIELDS), function ($field) use ($present) {
             return in_array($field, $present, true);
         }));

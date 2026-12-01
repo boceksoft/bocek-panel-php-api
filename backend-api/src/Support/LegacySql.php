@@ -70,9 +70,13 @@ trait LegacySql
     /** @return array<int,string> kucuk harfli kolon adlari */
     protected function tableColumns(PDO $pdo, string $table): array
     {
-        $stmt = $pdo->prepare("SELECT LOWER(COLUMN_NAME) AS c FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = 'dbo' AND TABLE_NAME = :t");
+        // LOWER() SQL'de yapilmaz: Turkish collation'li DB'lerde (orn. risus) 'I' -> 'ı' olur ve
+        // 'DefaultVirtualPosId' 'defaultvirtualposıd' doner, eslesme bozulur. ASCII kucultme PHP'de.
+        $stmt = $pdo->prepare("SELECT COLUMN_NAME AS c FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = 'dbo' AND TABLE_NAME = :t");
         $stmt->execute([':t' => $table]);
-        return array_column($stmt->fetchAll(PDO::FETCH_ASSOC), 'c');
+        return array_map(static function ($c): string {
+            return strtr((string) $c, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz');
+        }, array_column($stmt->fetchAll(PDO::FETCH_ASSOC), 'c'));
     }
 
     /**
