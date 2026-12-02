@@ -6,6 +6,7 @@ namespace App\Controller;
 
 use App\Core\HttpException;
 use PDO;
+use App\Support\HomesCode;
 use App\Support\ReservationDiscountModel;
 use App\Support\Uploads;
 
@@ -1688,6 +1689,8 @@ final class ReservationdetailController extends Controller
             'rezervasyonBilgileri' => [
                 'rezervasyonNo' => $this->intValue($this->firstValueFrom([$reservation], ['id'])),
                 'emlakIsmi' => $this->firstValueFrom([$villa, $reservation], ['baslik', 'villa_adi', 'adi', 'emlak_adi']),
+                // Villa kodu: config homes_code.target baslik ise kod basliktadir, degilse homes.evkodu.
+                'evKodu' => $this->homeCode($villa),
                 'emlak_tipi' => $this->firstValueFrom([$villa], ['emlak_tipi_baslik']),
                 'emlak_bolgesi' => $this->firstValueFrom([$villa], ['emlak_bolgesi_baslik']),
                 // Villanın giriş / çıkış saati (homes.giris_saat / cikis_saat; garantivillam sözleşmesi).
@@ -2155,6 +2158,14 @@ final class ReservationdetailController extends Controller
         return array_map(function ($image) use ($cdnBase) {
             return $cdnBase . $image;
         }, $images);
+    }
+
+    /** Villa kodu (HomesCode config'ine gore: target baslik -> homes.baslik, degilse homes.evkodu). */
+    private function homeCode(array $villa): string
+    {
+        $column = HomesCode::writesTitle($this->app) ? 'baslik' : 'evkodu';
+
+        return trim((string) ($villa[$column] ?? ''));
     }
 
     /**
