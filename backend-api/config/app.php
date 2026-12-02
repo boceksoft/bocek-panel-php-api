@@ -26,8 +26,8 @@ return [
     // Teklif Al / katalog villa aramasinda varsayilan siralama.
     // false (varsayilan): gelismis siralama (tarih secilince musaitler once, kisi filtresinde kisi grubu,
     // "sadece bizde" + bosluk onceligi, sonra homes.siralama).
-    // true: villalar dogrudan homes.siralama ASC (esitse id ASC) ile listelenir. Fiyat / kisi / id siralamasi
-    // secilirse o yine uygulanir. Villa Kiralama > Config ekranindan degistirilir.
+    // true: eski ASP panel villaAra.asp siralamasi: varsayilan homes.siralama, id; secilirse id, fiyat
+    // (sqfiyat * kur, temizliksiz) ya da kisi. Villa Kiralama > Config ekranindan degistirilir.
     'homes_search_simple_order' => false,
 
     // Ilan tamamlanma yuzdesinde (SEO bolumu) meta basligin en az karakter sayisi. Varsayilan 10; KVK'da 5.

@@ -506,19 +506,16 @@ final class HomesController extends Controller
             $availabilityFilter !== '' ||
             in_array($poolHeatingVal, ['1', 'true', 'var', 'yes', 'evet', '0', 'false', 'yok', 'no', 'hayir'], true)
         );
-        // Config homes_search_simple_order acik: gelismis siralama (musaitler once, kisi grubu, "sadece bizde"
-        // boslugu) kullanilmaz; villalar dogrudan homes.siralama'ya gore gelir. Kullanici fiyat / kisi / id
-        // siralamasi secerse o yine uygulanir.
+        // Config homes_search_simple_order acik: eski ASP panel villaAra.asp siralamasi (bkz. simpleOrderClause);
+        // musaitler once, kisi grubu ve "sadece bizde" boslugu kullanilmaz.
         $simpleOrder = !empty($this->app['homes_search_simple_order']);
         $orderPrefix = '';
         if ($mimicFrontend && $hasDate && !$simpleOrder) {
             $orderPrefix = 'is_available_flag DESC, ';
         }
-        if ($simpleOrder) {
-            $orderByEk = '';
-            $isFilterSelected = false;
-        }
-        $sql .= "\nORDER BY " . $orderPrefix . $this->orderClause($orderBy, $orderByEk, $isFilterSelected);
+        $sql .= "\nORDER BY " . ($simpleOrder
+            ? $this->simpleOrderClause($orderBy)
+            : $orderPrefix . $this->orderClause($orderBy, $orderByEk, $isFilterSelected));
         $sql .= "\nOFFSET {$offset} ROWS FETCH NEXT {$perPage} ROWS ONLY";
 
         $stmt = $pdo->prepare($sql);
@@ -958,6 +955,31 @@ WHERE " . (empty($c['includeInactive']) ? "h.aktif{$c['dbt']} = 1" : (empty($c['
                       OR (dolu.tarih2 BETWEEN DATEADD(day, 1, tarih1) AND DATEADD(day, -1, tarih2)))
               ) = 0
         ) AS nettarih";
+    }
+
+    /**
+     * Config homes_search_simple_order acikken siralama: eski ASP panel villaAra.asp ile ayni.
+     * 0/7 (Gelismis Siralama): h.siralama, h.id; 1/2: id; 3/4: fiyatlar.sqfiyat * kur; 5/6: kisi.
+     * Esitlerde sabit sira icin sona h.id ASC eklenir (ASP'de yoktu).
+     */
+    private function simpleOrderClause(int $orderBy): string
+    {
+        switch ($orderBy) {
+            case 1:
+                return 'h.id ASC';
+            case 2:
+                return 'h.id DESC';
+            case 3:
+                return '(fiyatlar_num.sqfiyat * rate_num.rate) ASC, h.id ASC';
+            case 4:
+                return '(fiyatlar_num.sqfiyat * rate_num.rate) DESC, h.id ASC';
+            case 5:
+                return 'h.kisi ASC, h.id ASC';
+            case 6:
+                return 'h.kisi DESC, h.id ASC';
+            default:
+                return 'h.siralama ASC, h.id ASC';
+        }
     }
 
     private function orderClause(int $orderBy, string $orderByEk, bool $isFilterSelected): string
