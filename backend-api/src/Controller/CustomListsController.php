@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace App\Controller;
 
 use App\Core\HttpException;
+use App\Support\CustomListFilter;
 use App\Support\LegacySql;
+use App\Support\SchemaColumns;
+use App\Support\Uploads;
 use PDO;
 
 /*
@@ -14,13 +17,19 @@ use PDO;
  * CustomListHomes: ListId, HomeId, Sequence (listedeki villa sirasi).
  * Her listenin sitede bir sayfasi vardir (sayfalar{dbtable}, cat = custom_list_page_category).
  *   GET  /backend-api/custom-lists?site=1
- *   POST /backend-api/custom-lists?site=1                { name }  -> sayfa + liste olusturur
- *   POST /backend-api/custom-lists/update?site=1         { id, name, pageId }
+ *   POST /backend-api/custom-lists?site=1                { name, mode?, filter? }  -> sayfa + liste olusturur
+ *   POST /backend-api/custom-lists/update?site=1         { id, name, pageId, mode?, filter? }
  *   POST /backend-api/custom-lists/delete?site=1         { id }    -> liste ve villa baglantilari silinir, sayfa kalir
  *   GET  /backend-api/custom-lists/homes?site=1&listId=  -> listedeki villalar (villa arama: estate gethomes)
  *   POST /backend-api/custom-lists/homes/add?site=1      { listId, homeIds[] }  (en fazla 1000)
  *   POST /backend-api/custom-lists/homes/remove?site=1   { listId, homeIds[] }  (en fazla 1000)
  *   POST /backend-api/custom-lists/homes/sort?site=1     { listId, homeIds[] }  -> verilen sira Sequence 1..n
+ *
+ * Filtreli liste (CustomList.FilterJson, bkz. Support/CustomListFilter): mode = 'filter' + filter {...} ile kaydedilir,
+ * mode = 'manual' FilterJson'u NULL yapar; mode gonderilmezse liste tipi degismez. Filtreli listede sitede villalar
+ * filtreyle gelir, elle ekleme kapalidir; CustomListHomes satirlari silinmez, manuele donulunce yine kullanilir.
+ * Ozellik config custom_list_filter_sites ile site bazinda acilir (true: tum siteler) ve FilterJson kolonu gerekir.
+ * homes ucu filtreli listede filtreye uyan villalari doner (filterMode: true, sadece okunur).
  */
 final class CustomListsController extends Controller
 {
@@ -36,7 +45,8 @@ final class CustomListsController extends Controller
         $pageTable = $this->pageTable($pdo);
 
         $stmt = $pdo->prepare('SELECT c.Id, c.Name, c.PageId, s.baslik AS PageTitle, s.url AS PageUrl,
-                (SELECT COUNT(*) FROM dbo.CustomListHomes h WHERE h.ListId = c.Id) AS HomeCount
+                (SELECT COUNT(*) FROM dbo.CustomListHomes h WHERE h.ListId = c.Id) AS HomeCount,
+                ' . ($this->hasFilterColumn($pdo) ? 'c.FilterJson' : 'NULL AS FilterJson') . '
             FROM dbo.CustomList c
             LEFT JOIN dbo.[' . $pageTable . '] s ON s.id = c.PageId
             WHERE c.Site = :site
@@ -45,17 +55,24 @@ final class CustomListsController extends Controller
 
         $lists = [];
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $filter = CustomListFilter::fromJson($row['FilterJson'] ?? null);
             $lists[] = [
                 'id' => (int) $row['Id'],
                 'name' => trim((string) ($row['Name'] ?? '')),
                 'pageId' => (int) ($row['PageId'] ?? 0),
                 'pageTitle' => trim((string) ($row['PageTitle'] ?? '')),
                 'pageUrl' => trim((string) ($row['PageUrl'] ?? '')),
-                'homeCount' => (int) ($row['HomeCount'] ?? 0),
+                // Filtreli listede sayi filtreye su an uyan villalardir.
+                'homeCount' => $filter !== null ? $this->filterHomeCount($pdo, $filter) : (int) ($row['HomeCount'] ?? 0),
+                'filter' => $filter,
             ];
         }
 
-        $this->response->success(['lists' => $lists, 'pages' => $this->pageOptions($pdo, $pageTable)]);
+        $this->response->success([
+            'lists' => $lists,
+            'pages' => $this->pageOptions($pdo, $pageTable),
+            'filterEnabled' => $this->filterEnabled($pdo),
+        ]);
     }
 
     /**
@@ -70,6 +87,7 @@ final class CustomListsController extends Controller
         $siteId = $this->siteId();
         $pageTable = $this->pageTable($pdo);
         $columns = $this->tableColumns($pdo, $pageTable);
+        $filterJson = $this->requestedFilterJson($pdo);
 
         // Panel kisa_icerik'e de basligi yazardi; icerik alanlari bos birakilir, Sayfalar'dan doldurulur.
         $page = [
@@ -85,7 +103,9 @@ final class CustomListsController extends Controller
         try {
             if (in_array('url', $columns, true)) $page['url'] = $this->uniqueUrl($pdo, $pageTable, $this->slug($name));
             $pageId = $this->insertRow($pdo, $pageTable, $page, $raw);
-            $id = $this->insertRow($pdo, 'CustomList', ['Name' => $name, 'PageId' => $pageId, 'Site' => $siteId]);
+            $list = ['Name' => $name, 'PageId' => $pageId, 'Site' => $siteId];
+            if (is_string($filterJson)) $list['FilterJson'] = $filterJson;
+            $id = $this->insertRow($pdo, 'CustomList', $list);
             $pdo->commit();
         } catch (\Throwable $e) {
             if ($pdo->inTransaction()) $pdo->rollBack();
@@ -108,6 +128,8 @@ final class CustomListsController extends Controller
         if (!in_array($pageId, $allowed, true)) {
             throw new HttpException('Secilen sayfa ozel liste sayfalari arasinda yok.', 'VALIDATION', 422);
         }
+        // false: liste tipi degismez, null: elle eklenen liste, string: filtreli liste
+        $filterJson = $this->requestedFilterJson($pdo);
 
         $pdo->beginTransaction();
         try {
@@ -115,6 +137,12 @@ final class CustomListsController extends Controller
             $this->execute($pdo->prepare('UPDATE dbo.CustomList SET Name = :name, PageId = :pageId WHERE Id = :id'), [
                 'name' => $name, 'pageId' => $pageId, 'id' => $id,
             ]);
+            if ($filterJson !== false) {
+                $stmt = $pdo->prepare('UPDATE dbo.CustomList SET FilterJson = :filter WHERE Id = :id');
+                $stmt->bindValue(':filter', $filterJson, $filterJson === null ? PDO::PARAM_NULL : PDO::PARAM_STR);
+                $stmt->bindValue(':id', $id, PDO::PARAM_INT);
+                $stmt->execute();
+            }
             $pdo->commit();
         } catch (\Throwable $e) {
             if ($pdo->inTransaction()) $pdo->rollBack();
@@ -152,6 +180,12 @@ final class CustomListsController extends Controller
         $pdo = $this->db->pdo();
         $this->requireList($pdo, $listId);
 
+        $filter = $this->listFilter($pdo, $listId);
+        if ($filter !== null) {
+            $this->response->success(['homes' => $this->filterHomes($pdo, $filter), 'filterMode' => true]);
+            return;
+        }
+
         $stmt = $pdo->prepare('SELECT l.HomeId, ' . $this->homeTitleSql('h', 'h.baslik') . ' AS baslik, h.evkodu
             FROM dbo.CustomListHomes l
             LEFT JOIN dbo.homes h ON h.id = l.HomeId
@@ -170,7 +204,7 @@ final class CustomListsController extends Controller
             ];
         }
 
-        $this->response->success(['homes' => $homes]);
+        $this->response->success(['homes' => $homes, 'filterMode' => false]);
     }
 
     /**
@@ -188,6 +222,9 @@ final class CustomListsController extends Controller
         $pdo->beginTransaction();
         try {
             $this->requireList($pdo, $listId);
+            if ($this->listFilter($pdo, $listId) !== null) {
+                throw new HttpException('Bu liste kayitli filtreyle doluyor; elle villa eklenemez.', 'FILTER_LIST', 422);
+            }
             [$valuesSql, $valuesParams] = $this->orderedIds($homeIds);
             $stmt = $pdo->prepare('INSERT INTO dbo.CustomListHomes (ListId, HomeId, Sequence)
                 SELECT ?, v.HomeId, ISNULL(m.MaxSequence, 0) + ROW_NUMBER() OVER (ORDER BY v.Ord)
@@ -291,6 +328,93 @@ final class CustomListsController extends Controller
                 SELECT Sequence, ROW_NUMBER() OVER (ORDER BY ISNULL(Sequence, 0), HomeId) AS n FROM dbo.CustomListHomes WHERE ListId = ?
             ) UPDATE o SET Sequence = n');
         $stmt->execute([$listId]);
+    }
+
+    private function hasFilterColumn(PDO $pdo): bool
+    {
+        return SchemaColumns::exists($pdo, 'dbo.CustomList', 'FilterJson');
+    }
+
+    // config custom_list_filter_sites: true (tum siteler) ya da site id listesi; FilterJson kolonu da olmali.
+    private function filterEnabled(PDO $pdo): bool
+    {
+        $sites = $this->app['custom_list_filter_sites'] ?? [];
+        $enabled = $sites === true || (is_array($sites) && in_array($this->siteId(), array_map('intval', $sites), true));
+        return $enabled && $this->hasFilterColumn($pdo);
+    }
+
+    /**
+     * Istekteki liste tipi. mode yoksa false (degismez), 'manual' ise null, 'filter' ise dogrulanmis filtre JSON'u.
+     *
+     * @return string|null|false
+     */
+    private function requestedFilterJson(PDO $pdo)
+    {
+        $mode = $this->request->input('mode');
+        if ($mode === null || $mode === '') return false;
+        if ($mode === 'manual') return $this->hasFilterColumn($pdo) ? null : false;
+        if ($mode !== 'filter') throw new HttpException('Liste tipi gecersiz.', 'VALIDATION', 422);
+        if (!$this->filterEnabled($pdo)) {
+            throw new HttpException('Filtreli ozel liste bu sitede acik degil.', 'FILTER_DISABLED', 422);
+        }
+        return CustomListFilter::toJson(CustomListFilter::normalize($this->request->input('filter', [])));
+    }
+
+    private function listFilter(PDO $pdo, int $listId): ?array
+    {
+        if (!$this->hasFilterColumn($pdo)) return null;
+        $stmt = $pdo->prepare('SELECT FilterJson FROM dbo.CustomList WHERE Id = ?');
+        $stmt->execute([$listId]);
+        return CustomListFilter::fromJson($stmt->fetchColumn());
+    }
+
+    /**
+     * Sitede filtreli listede gosterilen villalarin panel karsiligi: aktif villa, aktif tip ve bolgeler, gavel ile
+     * gizlenmeyen, bitmemis sezon fiyati olan villalar + kayitli filtre. Fiyat kurali sitedeki vitrin sorgusundaki gibidir.
+     */
+    private function filterFromSql(PDO $pdo, array $filter): string
+    {
+        $dbt = $this->siteSuffix($pdo);
+        return 'FROM dbo.homes h
+            INNER JOIN dbo.tip t ON t.id = h.emlak_tipi
+            INNER JOIN dbo.destinations d0 ON d0.id = h.emlak_bolgesi
+            INNER JOIN dbo.destinations d1 ON d1.id = d0.cat
+            LEFT JOIN dbo.destinations d2 ON d2.id = d1.cat
+            LEFT JOIN dbo.destinations d3 ON d3.id = d2.cat
+            LEFT JOIN dbo.kanun7464 kanun ON kanun.homeId = h.id
+            WHERE h.aktif' . $dbt . ' = 1 AND t.aktif = 1 AND d0.aktif = 1 AND d1.aktif = 1 AND ISNULL(kanun.gavel, 0) = 0
+              AND EXISTS (SELECT 1 FROM dbo.sezonlar z WHERE z.islem = \'emlak\' AND z.islem_id = h.id AND z.fiyat <> 0
+                  AND TRY_CONVERT(date, z.tarih2, 104) >= CAST(GETDATE() AS date))'
+            . CustomListFilter::whereSql($filter, ['d0', 'd1', 'd2', 'd3']);
+    }
+
+    private function filterHomeCount(PDO $pdo, array $filter): int
+    {
+        return (int) $pdo->query('SELECT COUNT(*) ' . $this->filterFromSql($pdo, $filter))->fetchColumn();
+    }
+
+    /** @return array<int,array<string,mixed>> panel listesinde gosterilen villa bilgileri (resim, bolge, kapasite) */
+    private function filterHomes(PDO $pdo, array $filter): array
+    {
+        $stmt = $pdo->query('SELECT TOP 2000 h.id, ' . $this->homeTitleSql('h', 'h.baslik') . ' AS baslik, h.evkodu,
+                h.resim, h.kisi, h.yatak_odasi, d1.baslik + \' / \' + d0.baslik AS bolge '
+            . $this->filterFromSql($pdo, $filter) . ' ORDER BY h.siralama, h.id');
+        $base = $this->imageBase();
+        $app = $this->app;
+        return array_map(static function (array $row) use ($base, $app): array {
+            $id = (int) $row['id'];
+            $images = array_values(array_filter(array_map('trim', explode(',', (string) ($row['resim'] ?? '')))));
+            return [
+                'homeId' => $id,
+                'title' => trim((string) ($row['baslik'] ?? '')),
+                'code' => trim((string) ($row['evkodu'] ?? '')),
+                'missing' => false,
+                'image' => $images ? Uploads::homeImageBase($base, $id, $app) . $images[0] : null,
+                'region' => trim((string) ($row['bolge'] ?? '')),
+                'kisi' => (int) ($row['kisi'] ?? 0),
+                'yatakOdasi' => (int) ($row['yatak_odasi'] ?? 0),
+            ];
+        }, $stmt->fetchAll(PDO::FETCH_ASSOC));
     }
 
     private function pageTable(PDO $pdo): string
