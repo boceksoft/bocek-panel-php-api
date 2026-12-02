@@ -12,7 +12,7 @@ use PDO;
  * Sikca Sorulan Sorular (SSS) yonetimi: dbo.faq (id, baslik, icerik, siralama, favori, cat, site, islm).
  * Her soru bir ogeye baglidir: islm ogenin turu, cat ogenin id'si, site sitenin id'si.
  *   islm = 'sayfa'    -> sayfalar{dbtable}.id (eski panelin kayitlari)
- *   islm = 'kategori' -> tip.id (emlak kategorisi)
+ *   islm = 'tip'      -> tip.id (emlak kategorisi; panel 'kategori' gonderir, DB'ye 'tip' yazilir/okunur)
  *   islm = 'bolge'    -> destinations.id
  * Sadece config faq_management acikken calisir (varsayilan kapali). Kapaliyken liste enabled=false ile bos doner,
  * yazma istekleri FEATURE_DISABLED hatasi verir.
@@ -28,7 +28,8 @@ final class FaqController extends Controller
 
     private const TABLE = 'faq';
 
-    private const ISLM_VALUES = ['sayfa', 'kategori', 'bolge'];
+    // Panelden gelen tur => DB'deki islm degeri. Emlak kategorileri eski panelde islm='tip' ile kayitli.
+    private const ISLM_VALUES = ['sayfa' => 'sayfa', 'kategori' => 'tip', 'tip' => 'tip', 'bolge' => 'bolge'];
 
     private const MAX_TITLE_LENGTH = 500;
 
@@ -247,8 +248,8 @@ final class FaqController extends Controller
     private function islm($value): string
     {
         $islm = is_string($value) ? strtolower(trim($value)) : '';
-        if (!in_array($islm, self::ISLM_VALUES, true)) throw new HttpException('Gecersiz SSS turu (islm).', 'VALIDATION', 422);
-        return $islm;
+        if (!isset(self::ISLM_VALUES[$islm])) throw new HttpException('Gecersiz SSS turu (islm).', 'VALIDATION', 422);
+        return self::ISLM_VALUES[$islm];
     }
 
     /** @param mixed $value */

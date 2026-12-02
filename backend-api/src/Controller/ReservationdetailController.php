@@ -2160,12 +2160,26 @@ final class ReservationdetailController extends Controller
         }, $images);
     }
 
-    /** Villa kodu (HomesCode config'ine gore: target baslik -> homes.baslik, degilse homes.evkodu). */
+    /**
+     * Villa kodu (HomesCode config'ine gore: target baslik -> homes.baslik, degilse homes.evkodu).
+     * Kolon bossa ve mod auto ise config formatindan uretilir (orn. KVK 'KVK-{id+10000}';
+     * eski panelden gelen ilanlarda evkodu bos, kod sadece url / basliktadir).
+     */
     private function homeCode(array $villa): string
     {
+        $config = HomesCode::config($this->app);
         $column = HomesCode::writesTitle($this->app) ? 'baslik' : 'evkodu';
+        $code = trim((string) ($villa[$column] ?? ''));
+        $homeId = (int) ($villa['id'] ?? 0);
+        if ($code === '' && $config['mode'] === 'auto' && $homeId > 0) {
+            try {
+                $code = trim((string) HomesCode::generate($this->db->pdo(), $config['format'], $homeId));
+            } catch (\Throwable $e) {
+                $code = '';
+            }
+        }
 
-        return trim((string) ($villa[$column] ?? ''));
+        return $code;
     }
 
     /**
