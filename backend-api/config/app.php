@@ -23,6 +23,13 @@ return [
     // Villa Kiralama > Config ekranindan degistirilir.
     'homes_search_capacity_at_least' => false,
 
+    // Teklif Al / katalog villa aramasinda varsayilan siralama.
+    // false (varsayilan): gelismis siralama (tarih secilince musaitler once, kisi filtresinde kisi grubu,
+    // "sadece bizde" + bosluk onceligi, sonra homes.siralama).
+    // true: villalar dogrudan homes.siralama ASC (esitse id ASC) ile listelenir. Fiyat / kisi / id siralamasi
+    // secilirse o yine uygulanir. Villa Kiralama > Config ekranindan degistirilir.
+    'homes_search_simple_order' => false,
+
     // Ilan tamamlanma yuzdesinde (SEO bolumu) meta basligin en az karakter sayisi. Varsayilan 10; KVK'da 5.
     // Villa Kiralama > Config ekranindan degistirilir. (Frontend'de calisma alani 47 icin 5.)
     'homes_meta_title_min_length' => 10,
@@ -528,6 +535,7 @@ return [
         'homes_management_use_villa_of_day_column' => 'bool',
         'homes_save_incomplete' => 'bool',
         'homes_search_capacity_at_least' => 'bool',
+        'homes_search_simple_order' => 'bool',
         'homes_meta_title_min_length' => 'int',
         'homes_kategori_comma_space' => 'bool',
         'html_cache_clear' => 'bool',

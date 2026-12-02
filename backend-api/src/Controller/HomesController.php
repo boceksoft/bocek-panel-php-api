@@ -506,9 +506,17 @@ final class HomesController extends Controller
             $availabilityFilter !== '' ||
             in_array($poolHeatingVal, ['1', 'true', 'var', 'yes', 'evet', '0', 'false', 'yok', 'no', 'hayir'], true)
         );
+        // Config homes_search_simple_order acik: gelismis siralama (musaitler once, kisi grubu, "sadece bizde"
+        // boslugu) kullanilmaz; villalar dogrudan homes.siralama'ya gore gelir. Kullanici fiyat / kisi / id
+        // siralamasi secerse o yine uygulanir.
+        $simpleOrder = !empty($this->app['homes_search_simple_order']);
         $orderPrefix = '';
-        if ($mimicFrontend && $hasDate) {
+        if ($mimicFrontend && $hasDate && !$simpleOrder) {
             $orderPrefix = 'is_available_flag DESC, ';
+        }
+        if ($simpleOrder) {
+            $orderByEk = '';
+            $isFilterSelected = false;
         }
         $sql .= "\nORDER BY " . $orderPrefix . $this->orderClause($orderBy, $orderByEk, $isFilterSelected);
         $sql .= "\nOFFSET {$offset} ROWS FETCH NEXT {$perPage} ROWS ONLY";
