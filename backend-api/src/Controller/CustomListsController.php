@@ -30,6 +30,7 @@ use PDO;
  * filtreyle gelir, elle ekleme kapalidir; CustomListHomes satirlari silinmez, manuele donulunce yine kullanilir.
  * Ozellik config custom_list_filter_sites ile site bazinda acilir (true: tum siteler) ve FilterJson kolonu gerekir.
  * homes ucu filtreli listede filtreye uyan villalari doner (filterMode: true, sadece okunur).
+ *   POST /backend-api/custom-lists/homes/preview?site=1  { listId, filter }  -> kaydetmeden filtreye uyan villalar (panel "Ara")
  */
 final class CustomListsController extends Controller
 {
@@ -53,15 +54,19 @@ final class CustomListsController extends Controller
             ORDER BY c.Id DESC');
         $this->execute($stmt, ['site' => $siteId]);
 
+        $domain = $this->siteDomain($pdo);
         $lists = [];
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
             $filter = CustomListFilter::fromJson($row['FilterJson'] ?? null);
+            $pageUrl = trim((string) ($row['PageUrl'] ?? ''));
             $lists[] = [
                 'id' => (int) $row['Id'],
                 'name' => trim((string) ($row['Name'] ?? '')),
                 'pageId' => (int) ($row['PageId'] ?? 0),
                 'pageTitle' => trim((string) ($row['PageTitle'] ?? '')),
-                'pageUrl' => trim((string) ($row['PageUrl'] ?? '')),
+                'pageUrl' => $pageUrl,
+                // Panelde "Sitede aç": liste sayfasinin sitedeki tam adresi (domain bulunamazsa bos)
+                'siteUrl' => $domain !== '' && $pageUrl !== '' ? $domain . '/' . ltrim($pageUrl, '/') : '',
                 // Filtreli listede sayi filtreye su an uyan villalardir.
                 'homeCount' => $filter !== null ? $this->filterHomeCount($pdo, $filter) : (int) ($row['HomeCount'] ?? 0),
                 'filter' => $filter,
@@ -208,6 +213,23 @@ final class CustomListsController extends Controller
     }
 
     /**
+     * Panelde "Ara": filtre kaydedilmeden, sitede yayinlaninca gelecek villalar (homes ucuyla ayni kurallar).
+     *
+     * @Post("homes/preview")
+     */
+    public function previewHomes(): void
+    {
+        $listId = $this->bodyId('listId');
+        $pdo = $this->db->pdo();
+        $this->requireList($pdo, $listId);
+        if (!$this->filterEnabled($pdo)) {
+            throw new HttpException('Filtreli ozel liste bu sitede acik degil.', 'FILTER_DISABLED', 422);
+        }
+        $filter = CustomListFilter::normalize($this->request->input('filter', []));
+        $this->response->success(['homes' => $this->filterHomes($pdo, $filter), 'filterMode' => true]);
+    }
+
+    /**
      * Toplu ekleme tek INSERT ... SELECT ile: olmayan villa ve listede zaten olan villa atlanir,
      * yeniler gelen sirayla listenin sonuna eklenir.
      *
@@ -328,6 +350,28 @@ final class CustomListsController extends Controller
                 SELECT Sequence, ROW_NUMBER() OVER (ORDER BY ISNULL(Sequence, 0), HomeId) AS n FROM dbo.CustomListHomes WHERE ListId = ?
             ) UPDATE o SET Sequence = n');
         $stmt->execute([$listId]);
+    }
+
+    /**
+     * Sitenin adresi: genel{dbtable}.domain, yoksa genel.domain, o da yoksa Domain sabiti. https:// eklenir, sondaki / atilir.
+     */
+    private function siteDomain(PDO $pdo): string
+    {
+        $suffix = $this->siteSuffix($pdo);
+        $domain = '';
+        foreach (array_unique(['genel' . $suffix, 'genel']) as $table) {
+            try {
+                $row = $pdo->query('SELECT TOP 1 domain FROM dbo.[' . $table . ']')->fetch(PDO::FETCH_ASSOC);
+            } catch (\PDOException $e) {
+                continue;
+            }
+            $domain = is_array($row) ? trim((string) ($row['domain'] ?? '')) : '';
+            if ($domain !== '') break;
+        }
+        if ($domain === '' && defined('Domain')) $domain = trim((string) constant('Domain'));
+        $domain = rtrim($domain, '/');
+        if ($domain !== '' && preg_match('#^https?://#i', $domain) !== 1) $domain = 'https://' . $domain;
+        return $domain;
     }
 
     private function hasFilterColumn(PDO $pdo): bool

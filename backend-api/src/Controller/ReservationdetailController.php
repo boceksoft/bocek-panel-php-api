@@ -1949,6 +1949,14 @@ final class ReservationdetailController extends Controller
                 $select[] = '[' . $columns[strtolower($column)] . '] AS [' . $column . ']';
             }
         }
+        // Site fatura formu adresi Reservation.InvoiceData.adress kolonuna yazar (PassengerInformation.php); mesaj boş kalır.
+        // Kolon her sitede yok, bu yüzden INVOICE_COLUMNS'a (eksik kolon uyarısı) eklenmedi.
+        foreach (['adress', 'adres'] as $addressColumn) {
+            if (isset($columns[$addressColumn])) {
+                $select[] = '[' . $columns[$addressColumn] . '] AS [adres]';
+                break;
+            }
+        }
         $orderBy = isset($columns['id']) ? ' ORDER BY [' . $columns['id'] . '] DESC' : '';
 
         $row = $this->fetchOne(
@@ -1962,6 +1970,9 @@ final class ReservationdetailController extends Controller
             return null;
         }
 
+        $message = trim((string) ($this->firstValueFrom([$row], ['mesaj']) ?? ''));
+        $address = trim((string) ($this->firstValueFrom([$row], ['adres']) ?? ''));
+
         return [
             'id' => $this->intValue($this->firstValueFrom([$row], ['id'])),
             'faturaTipi' => $this->intValue($this->firstValueFrom([$row], ['faturatipi'])) ?: 1,
@@ -1970,7 +1981,8 @@ final class ReservationdetailController extends Controller
             'email' => (string) ($this->firstValueFrom([$row], ['email']) ?? ''),
             'telefon' => (string) ($this->firstValueFrom([$row], ['telefon']) ?? ''),
             'vergiDairesi' => (string) ($this->firstValueFrom([$row], ['vergidairesi']) ?? ''),
-            'mesaj' => (string) ($this->firstValueFrom([$row], ['mesaj']) ?? ''),
+            'mesaj' => $message !== '' ? $message : $address,
+            'adres' => $address,
         ];
     }
 

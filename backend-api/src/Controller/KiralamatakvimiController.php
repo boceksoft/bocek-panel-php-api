@@ -539,6 +539,99 @@ final class KiralamatakvimiController extends Controller
     }
 
     /**
+     * Sitenin genel tablosundaki Kiralama Takvimi bilgileri (apiKey / EstablishmentId / token). Natsisa bunu
+     * kendi entegrasyon kaydıyla karşılaştırır ya da villa entegrasyonu yeni kurulurken kendine aktarır.
+     * config/app.local.php'deki kiralamatakvimi_api_key / kiralamatakvimi_establishment_id doluysa site
+     * genel yerine onları kullanır; bu durum overridden alanında bildirilir.
+     *
+     * @Get("credentials")
+     */
+    public function credentials(): void
+    {
+        $this->response->success($this->genelCredentials($this->db->pdo()));
+    }
+
+    /**
+     * Sitenin genel tablosundaki Kiralama Takvimi bilgilerini günceller (Natsisa'daki entegrasyon geçerli
+     * sayıldığında). Sadece genel tablosunda bulunan kolonlar yazılır.
+     *
+     * @Post("credentials")
+     * @body apiKey string required
+     * @body token string
+     * @body establishmentId int required
+     */
+    public function updateCredentials(): void
+    {
+        $apiKey = trim((string) $this->request->input('apiKey', ''));
+        $token = trim((string) $this->request->input('token', ''));
+        $establishmentId = (int) $this->request->input('establishmentId', 0);
+        if ($apiKey === '' || $establishmentId <= 0) {
+            throw new HttpException('apiKey ve establishmentId zorunludur.', 'VALIDATION', 422);
+        }
+
+        $pdo = $this->db->pdo();
+        $columns = $this->genelColumns($pdo);
+        $values = ['apikey' => $apiKey, 'establishmentid' => (string) $establishmentId, 'token' => $token];
+
+        $set = [];
+        $params = [];
+        foreach ($values as $key => $value) {
+            if (isset($columns[$key])) {
+                $set[] = '[' . $columns[$key] . '] = :' . $key;
+                $params[':' . $key] = $value;
+            }
+        }
+        if (!isset($columns['apikey']) || !isset($columns['establishmentid'])) {
+            throw new HttpException('Sitenin genel tablosunda apiKey / EstablishmentId kolonu yok.', 'VALIDATION', 422);
+        }
+
+        $sql = isset($columns['id'])
+            ? 'UPDATE genel SET ' . implode(', ', $set) . ' WHERE id = (SELECT TOP 1 id FROM genel ORDER BY id)'
+            : 'UPDATE TOP (1) genel SET ' . implode(', ', $set);
+        $pdo->prepare($sql)->execute($params);
+
+        $this->response->success($this->genelCredentials($pdo));
+    }
+
+    /**
+     * @return array{apiKey: string|null, token: string|null, establishmentId: string|null, overridden: bool}
+     */
+    private function genelCredentials(PDO $pdo): array
+    {
+        $genel = $pdo->query('SELECT TOP 1 * FROM genel')->fetch(PDO::FETCH_ASSOC) ?: [];
+        $genel = array_change_key_case($genel, CASE_LOWER);
+        $value = static function ($v) {
+            $v = trim((string) ($v ?? ''));
+            return $v === '' ? null : $v;
+        };
+
+        return [
+            'apiKey' => $value($genel['apikey'] ?? null),
+            'token' => $value($genel['token'] ?? null),
+            'establishmentId' => $value($genel['establishmentid'] ?? null),
+            'overridden' => trim((string) ($this->app['kiralamatakvimi_api_key'] ?? '')) !== ''
+                || trim((string) ($this->app['kiralamatakvimi_establishment_id'] ?? '')) !== '',
+        ];
+    }
+
+    /**
+     * genel tablosunun kolonları: küçük harfli ad => gerçek ad.
+     *
+     * @return array<string,string>
+     */
+    private function genelColumns(PDO $pdo): array
+    {
+        $stmt = $pdo->query("SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = 'dbo' AND TABLE_NAME = 'genel'");
+        $columns = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $name) {
+            // Türkçe collation'da LOWER() 'I'yı 'ı' yapar; ASCII küçültme PHP'de.
+            $columns[strtr((string) $name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')] = (string) $name;
+        }
+
+        return $columns;
+    }
+
+    /**
      * Villanın bağlı olduğu takvim; yalnızca Özel takvimler için WhatsApp grubu buradan yönetilir.
      */
     private function specialEstateId(PDO $pdo, int $homesId): int

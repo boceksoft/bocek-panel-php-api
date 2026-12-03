@@ -4851,3 +4851,12 @@ BEGIN
 ALTER TABLE [dbo].[kayitlar] ADD [raporNot] nvarchar(MAX) NULL;
 END;
 GO
+
+-- Ozel listenin kayitli filtresi (JSON: bolge, tip, ozellik, kisiMin, kisiMax, yatakOdasi, anindaOnay, orderBy).
+-- NULL: liste elle eklenen villalardan (CustomListHomes) olusur, mevcut listeler boyle kalir. Bkz. Support/CustomListFilter.php
+IF OBJECT_ID(N'[dbo].[CustomList]', N'U') IS NOT NULL
+    AND COL_LENGTH(N'[dbo].[CustomList]', N'FilterJson') IS NULL
+BEGIN
+ALTER TABLE [dbo].[CustomList] ADD [FilterJson] nvarchar(MAX) NULL;
+END;
+GO
