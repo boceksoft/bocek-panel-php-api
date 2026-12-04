@@ -878,7 +878,7 @@ final class HomesManagementPricesController extends Controller
             throw new HttpException('Fiyat kaydedilemedi.', 'DB_UPDATE_FAILED', 500, $e);
         }
 
-        \App\Support\HomesCompletion::refresh($pdo, $id);
+        \App\Support\HomesCompletion::refresh($pdo, $id, $this->app);
 
         $this->response->success([
             'id' => $id,
@@ -973,7 +973,7 @@ final class HomesManagementPricesController extends Controller
             throw new HttpException('Fiyat kaldirilamadi.', 'DB_UPDATE_FAILED', 500, $e);
         }
 
-        \App\Support\HomesCompletion::refresh($pdo, $homeId);
+        \App\Support\HomesCompletion::refresh($pdo, $homeId, $this->app);
 
         $this->response->success(['id' => $homeId, 'tarih1' => $startDate, 'tarih2' => $endDate, 'deleted_seasons' => count($seasonIds)]);
     }

@@ -20,6 +20,8 @@ use PDO;
  * Puanlar: baslik 10-60 => 70 (kisa 20, uzun 30); aciklama 50-160; villa basligi 10-100; icerik 200-2000;
  *   anahtar kelime gecerse +30. Slug a-z0-9- ve 3-50 => 60, sadece gecerli 40, dolu 20; anahtar kelime +40.
  *   Genel = bes puanin ortalamasi (yuvarlanmis).
+ * Config seo_meta_keywords kapaliysa (bkz. useKeywords) anahtar kelimeler yok sayilir ve her puan kendi en yuksek
+ *   degerine (metin 70, slug 60) oranlanarak 100'e cekilir; boylece alanin yoklugu puani dusurmez.
  * Uzunluklar JS string uzunlugu gibi UTF-16 birimi olarak sayilir.
  */
 final class HomesSeoScore
@@ -38,8 +40,9 @@ final class HomesSeoScore
      * @param array<string,mixed> $row homes satiri (title, description, url, keywords, kisa_icerik, icerik,
      *                                 icerik_uzunluk, villa adi kolonlari)
      * @param array<int,string> $nameColumns villa adi icin bakilacak kolonlar (ilk dolu olan)
+     * @param bool $useKeywords config seo_meta_keywords (varsayilan acik)
      */
-    public static function score(array $row, array $nameColumns): int
+    public static function score(array $row, array $nameColumns, bool $useKeywords = true): int
     {
         $name = self::firstFilled($row, $nameColumns);
 
@@ -59,7 +62,7 @@ final class HomesSeoScore
         $contentLength = isset($row['icerik_uzunluk']) ? (int) $row['icerik_uzunluk'] : self::jsLength($content);
 
         $keywords = [];
-        $rawKeywords = self::firstFilled($row, ['keywords']);
+        $rawKeywords = $useKeywords ? self::firstFilled($row, ['keywords']) : '';
         if ($rawKeywords !== '') {
             foreach (explode(',', $rawKeywords) as $keyword) {
                 $keyword = self::jsTrim($keyword);
@@ -70,17 +73,27 @@ final class HomesSeoScore
         }
 
         $scores = [
-            self::textScore(self::jsLength($title), 10, 60, self::hasKeyword($title, $keywords)),
-            self::textScore(self::jsLength($description), 50, 160, self::hasKeyword($description, $keywords)),
-            self::slugScore($slug, self::hasKeyword($slug, $keywords)),
-            self::textScore(self::jsLength($name), 10, 100, self::hasKeyword($name, $keywords)),
-            self::textScore($contentLength, 200, 2000, self::hasKeyword($content, $keywords)),
+            self::textScore(self::jsLength($title), 10, 60, self::hasKeyword($title, $keywords), $useKeywords),
+            self::textScore(self::jsLength($description), 50, 160, self::hasKeyword($description, $keywords), $useKeywords),
+            self::slugScore($slug, self::hasKeyword($slug, $keywords), $useKeywords),
+            self::textScore(self::jsLength($name), 10, 100, self::hasKeyword($name, $keywords), $useKeywords),
+            self::textScore($contentLength, 200, 2000, self::hasKeyword($content, $keywords), $useKeywords),
         ];
 
         return (int) round(array_sum($scores) / 5);
     }
 
-    private static function textScore(int $length, int $min, int $max, bool $hasKeyword): int
+    /**
+     * Config seo_meta_keywords acik mi (varsayilan acik).
+     *
+     * @param array<string,mixed> $app
+     */
+    public static function keywordsEnabled(array $app): bool
+    {
+        return !array_key_exists('seo_meta_keywords', $app) || !empty($app['seo_meta_keywords']);
+    }
+
+    private static function textScore(int $length, int $min, int $max, bool $hasKeyword, bool $useKeywords = true): int
     {
         if ($length >= $min && $length <= $max) {
             $score = 70;
@@ -90,10 +103,14 @@ final class HomesSeoScore
             $score = 30;
         }
 
+        if (!$useKeywords) {
+            return (int) round($score * 100 / 70);
+        }
+
         return $score + ($hasKeyword ? 30 : 0);
     }
 
-    private static function slugScore(string $slug, bool $hasKeyword): int
+    private static function slugScore(string $slug, bool $hasKeyword, bool $useKeywords = true): int
     {
         $length = self::jsLength($slug);
         $isValid = preg_match('/^[a-z0-9-]+\z/', $slug) === 1;
@@ -105,6 +122,10 @@ final class HomesSeoScore
             $score = 20;
         } else {
             $score = 0;
+        }
+
+        if (!$useKeywords) {
+            return (int) round($score * 100 / 60);
         }
 
         return $score + ($hasKeyword ? 40 : 0);

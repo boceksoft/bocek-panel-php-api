@@ -6,6 +6,7 @@ namespace App\Controller;
 
 use App\Core\HttpException;
 use PDO;
+use App\Support\HomesCode;
 use App\Support\ReservationDiscountModel;
 use App\Support\Uploads;
 
@@ -1688,6 +1689,8 @@ final class ReservationdetailController extends Controller
             'rezervasyonBilgileri' => [
                 'rezervasyonNo' => $this->intValue($this->firstValueFrom([$reservation], ['id'])),
                 'emlakIsmi' => $this->firstValueFrom([$villa, $reservation], ['baslik', 'villa_adi', 'adi', 'emlak_adi']),
+                // Villa kodu: config homes_code.target baslik ise kod basliktadir, degilse homes.evkodu.
+                'evKodu' => $this->homeCode($villa),
                 'emlak_tipi' => $this->firstValueFrom([$villa], ['emlak_tipi_baslik']),
                 'emlak_bolgesi' => $this->firstValueFrom([$villa], ['emlak_bolgesi_baslik']),
                 // Villanın giriş / çıkış saati (homes.giris_saat / cikis_saat; garantivillam sözleşmesi).
@@ -1946,6 +1949,14 @@ final class ReservationdetailController extends Controller
                 $select[] = '[' . $columns[strtolower($column)] . '] AS [' . $column . ']';
             }
         }
+        // Site fatura formu adresi Reservation.InvoiceData.adress kolonuna yazar (PassengerInformation.php); mesaj boş kalır.
+        // Kolon her sitede yok, bu yüzden INVOICE_COLUMNS'a (eksik kolon uyarısı) eklenmedi.
+        foreach (['adress', 'adres'] as $addressColumn) {
+            if (isset($columns[$addressColumn])) {
+                $select[] = '[' . $columns[$addressColumn] . '] AS [adres]';
+                break;
+            }
+        }
         $orderBy = isset($columns['id']) ? ' ORDER BY [' . $columns['id'] . '] DESC' : '';
 
         $row = $this->fetchOne(
@@ -1959,6 +1970,9 @@ final class ReservationdetailController extends Controller
             return null;
         }
 
+        $message = trim((string) ($this->firstValueFrom([$row], ['mesaj']) ?? ''));
+        $address = trim((string) ($this->firstValueFrom([$row], ['adres']) ?? ''));
+
         return [
             'id' => $this->intValue($this->firstValueFrom([$row], ['id'])),
             'faturaTipi' => $this->intValue($this->firstValueFrom([$row], ['faturatipi'])) ?: 1,
@@ -1967,7 +1981,8 @@ final class ReservationdetailController extends Controller
             'email' => (string) ($this->firstValueFrom([$row], ['email']) ?? ''),
             'telefon' => (string) ($this->firstValueFrom([$row], ['telefon']) ?? ''),
             'vergiDairesi' => (string) ($this->firstValueFrom([$row], ['vergidairesi']) ?? ''),
-            'mesaj' => (string) ($this->firstValueFrom([$row], ['mesaj']) ?? ''),
+            'mesaj' => $message !== '' ? $message : $address,
+            'adres' => $address,
         ];
     }
 
@@ -2155,6 +2170,28 @@ final class ReservationdetailController extends Controller
         return array_map(function ($image) use ($cdnBase) {
             return $cdnBase . $image;
         }, $images);
+    }
+
+    /**
+     * Villa kodu (HomesCode config'ine gore: target baslik -> homes.baslik, degilse homes.evkodu).
+     * Kolon bossa ve mod auto ise config formatindan uretilir (orn. KVK 'KVK-{id+10000}';
+     * eski panelden gelen ilanlarda evkodu bos, kod sadece url / basliktadir).
+     */
+    private function homeCode(array $villa): string
+    {
+        $config = HomesCode::config($this->app);
+        $column = HomesCode::writesTitle($this->app) ? 'baslik' : 'evkodu';
+        $code = trim((string) ($villa[$column] ?? ''));
+        $homeId = (int) ($villa['id'] ?? 0);
+        if ($code === '' && $config['mode'] === 'auto' && $homeId > 0) {
+            try {
+                $code = trim((string) HomesCode::generate($this->db->pdo(), $config['format'], $homeId));
+            } catch (\Throwable $e) {
+                $code = '';
+            }
+        }
+
+        return $code;
     }
 
     /**

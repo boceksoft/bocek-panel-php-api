@@ -23,6 +23,13 @@ return [
     // Villa Kiralama > Config ekranindan degistirilir.
     'homes_search_capacity_at_least' => false,
 
+    // Teklif Al / katalog villa aramasinda varsayilan siralama.
+    // false (varsayilan): gelismis siralama (tarih secilince musaitler once, kisi filtresinde kisi grubu,
+    // "sadece bizde" + bosluk onceligi, sonra homes.siralama).
+    // true: eski ASP panel villaAra.asp siralamasi: varsayilan homes.siralama, id; secilirse id, fiyat
+    // (sqfiyat * kur, temizliksiz) ya da kisi. Villa Kiralama > Config ekranindan degistirilir.
+    'homes_search_simple_order' => false,
+
     // Ilan tamamlanma yuzdesinde (SEO bolumu) meta basligin en az karakter sayisi. Varsayilan 10; KVK'da 5.
     // Villa Kiralama > Config ekranindan degistirilir. (Frontend'de calisma alani 47 icin 5.)
     'homes_meta_title_min_length' => 10,
@@ -49,6 +56,23 @@ return [
     // adi destinations.resim kolonuna yazilir (kolon yoksa alan yine gizli). false (varsayilan): alan yok.
     // Villa Kiralama > Config ekranindan degistirilir.
     'destinations_image_upload' => false,
+
+    // true: Ilanlar > Bolge Yonetimi detayinda "Kisa Aciklama" alani gosterilir; destinations.kisa_icerik kolonundan
+    // okunur ve ona yazilir (kolon yoksa alan yine gizli). false (varsayilan): alan yok, kolona dokunulmaz.
+    // Villa Kiralama > Config ekranindan degistirilir.
+    'destinations_short_description' => false,
+
+    // true (varsayilan): SEO bolumlerinde "Anahtar Kelimeler" (meta keywords) alani gosterilir ve SEO puanina sayilir.
+    // false: alan panelde hic yokmus gibi davranir: ilan / bolge / kategori / sayfa / blog SEO bolumlerinde ve toplu
+    // duzenlemede gosterilmez, SEO puanina (homes.seo_yuzdesi, bkz. src/Support/HomesSeoScore.php) ve tamamlanma
+    // durumuna sayilmaz. Kayitli keywords degerlerine dokunulmaz. Villa Kiralama > Config ekranindan degistirilir.
+    'seo_meta_keywords' => true,
+
+    // true: Sayfalar (CMS), Emlak Kategorileri ve Bolge Yonetimi duzenleme ekranlarinda "Sikca Sorulan Sorular" bolumu
+    // gosterilir; sorular dbo.faq tablosundan okunur/yazilir (islm 'sayfa' / 'kategori' / 'bolge', cat = oge id, site).
+    // false (varsayilan): bolum yok, faq tablosuna dokunulmaz. Villa Kiralama > Config ekranindan degistirilir.
+    // Bkz. src/Controller/FaqController.php
+    'faq_management' => false,
 
     // Ilan detayinda (yeni ilan / duzenleme) gosterilecek site-ozel ek homes alanlari. Her panelde olmayan alanlar
     // oldugu icin varsayilan bos; Villa Kiralama > Config ekranindan secilir. Katalog: src/Support/HomesExtraFields.php
@@ -171,6 +195,9 @@ return [
     // Panel site 3 icin 436, digerleri icin 391 kullanir; farkli sitede app.local.php icinde override edilir.
     'custom_list_page_category' => 391,
     'custom_list_page_categories' => [3 => 436],
+    // Filtreli ozel liste (CustomList.FilterJson) acik olan site id'leri; true tum siteler. Sitenin API'si de
+    // FilterJson'u okumali (hepsivilla-api app/helper/custom-list-filter.php), yoksa liste sitede bos gorunur.
+    'custom_list_filter_sites' => [],
 
     // IIS hata sayfalarını yutmasın diye her yanıtı HTTP 200 döndür.
     // Standart HTTP kodlarına dönmek için false yap.
@@ -521,6 +548,7 @@ return [
         'homes_management_use_villa_of_day_column' => 'bool',
         'homes_save_incomplete' => 'bool',
         'homes_search_capacity_at_least' => 'bool',
+        'homes_search_simple_order' => 'bool',
         'homes_meta_title_min_length' => 'int',
         'homes_kategori_comma_space' => 'bool',
         'html_cache_clear' => 'bool',
@@ -539,6 +567,9 @@ return [
         'homes_empty_seasons' => 'array',
         'homes_image_property_urls' => 'bool',
         'destinations_image_upload' => 'bool',
+        'destinations_short_description' => 'bool',
+        'seo_meta_keywords' => 'bool',
+        'faq_management' => 'bool',
         'homes_discount_type' => 'bool',
         'homes_discount_types' => 'array',
         'guest_movements_home_id_column' => 'bool',

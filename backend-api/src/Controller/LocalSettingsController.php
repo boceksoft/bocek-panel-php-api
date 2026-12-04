@@ -89,6 +89,15 @@ final class LocalSettingsController extends Controller
             $this->syncSiteLanguagesToDb($updated['site_languages'], is_array($suffixes) ? $suffixes : []);
         }
 
+        // seo_meta_keywords degistiyse kayitli SEO puanlari (homes.seo_yuzdesi) yeni ayarla yeniden hesaplanir.
+        if (array_key_exists('seo_meta_keywords', $updated)) {
+            try {
+                \App\Support\HomesCompletion::refreshAll($this->db->pdo(), array_replace($this->app, $local));
+            } catch (\Throwable $e) {
+                error_log('LocalSettings seo_meta_keywords: ' . $e->getMessage());
+            }
+        }
+
         $this->response->success([
             'updated' => $updated,
         ]);

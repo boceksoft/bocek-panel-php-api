@@ -363,6 +363,10 @@ final class BulkEditController extends Controller
             'description' => ['label' => 'Açıklama [META]', 'type' => 'textarea', 'columns' => ['description']],
             'url' => ['label' => 'Url [META]', 'type' => 'text', 'columns' => ['url']],
         ];
+        // Config seo_meta_keywords kapaliysa "Anahtar Kelimeler" alani toplu duzenlemede de yok.
+        if (!\App\Support\HomesSeoScore::keywordsEnabled($this->app)) {
+            unset($common['keywords']);
+        }
 
         if ($type !== 'villas') {
             return $common + [
