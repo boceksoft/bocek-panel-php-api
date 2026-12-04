@@ -1165,6 +1165,7 @@ final class BtransController extends Controller
             h.baslik AS evadi,
             {$evKoduSelect} AS evkodu,
             {$urlSelect} AS url,
+            h.url AS home_url,
             CASE WHEN LEN(CONVERT(nvarchar(30), h.enlem)) > 0 THEN CONVERT(nvarchar(30), h.enlem) ELSE '12.12345678' END AS enlem,
             CASE WHEN LEN(CONVERT(nvarchar(30), h.boylam)) > 0 THEN CONVERT(nvarchar(30), h.boylam) ELSE '12.12345678' END AS boylam,
             h.kazancorani,
@@ -1309,10 +1310,61 @@ final class BtransController extends Controller
 
         $results = [];
         foreach ($rawRows as $row) {
+            // Web adresi: rezervasyonun sitesinin domain'i (sites.domain, yoksa genel.domain) + '/' + homes.url
+            $domain = $this->siteDomain($pdo, (int) ($row['site'] ?? 1));
+            $homeUrl = ltrim(trim((string) ($row['home_url'] ?? '')), '/');
+            if ($domain !== '') {
+                $row['url'] = $homeUrl !== '' ? $domain . '/' . $homeUrl : $domain;
+            }
             $results[] = $this->formatRecordRow($row);
         }
 
         return $results;
+    }
+
+    /** @var array<int,string> site id => domain */
+    private $siteDomains = [];
+
+    /**
+     * Sitenin adresi: dbo.sites.domain (rezervasyonun k.site'ı). sites tablosu / domain kolonu yoksa
+     * ya da değer boşsa dbo.genel.domain kullanılır. Sondaki '/' kaldırılır; şema yoksa https:// eklenir.
+     */
+    private function siteDomain(PDO $pdo, int $siteId): string
+    {
+        $siteId = max(1, $siteId);
+        if (array_key_exists($siteId, $this->siteDomains)) {
+            return $this->siteDomains[$siteId];
+        }
+
+        $domain = '';
+        try {
+            $hasSitesDomain = (bool) $pdo->query("SELECT CASE WHEN COL_LENGTH('dbo.sites', 'domain') IS NULL THEN 0 ELSE 1 END")->fetchColumn();
+            if ($hasSitesDomain) {
+                $stmt = $pdo->prepare('SELECT TOP 1 domain FROM dbo.sites WHERE id = :id');
+                $stmt->execute([':id' => $siteId]);
+                $domain = rtrim(trim((string) $stmt->fetchColumn()), '/');
+            }
+        } catch (\Throwable $e) {
+            $domain = '';
+        }
+
+        if ($domain === '') {
+            try {
+                $value = $pdo->query('SELECT TOP 1 domain FROM dbo.genel WHERE id = 1')->fetchColumn();
+                if ($value === false) {
+                    $value = $pdo->query('SELECT TOP 1 domain FROM dbo.genel')->fetchColumn();
+                }
+                $domain = rtrim(trim((string) $value), '/');
+            } catch (\Throwable $e) {
+                $domain = '';
+            }
+        }
+
+        if ($domain !== '' && preg_match('#^https?://#i', $domain) !== 1) {
+            $domain = 'https://' . $domain;
+        }
+
+        return $this->siteDomains[$siteId] = $domain;
     }
 
     /**
