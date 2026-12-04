@@ -521,9 +521,25 @@ final class CustomListsController extends Controller
         $stmt = $pdo->prepare('SELECT LOWER(url) FROM dbo.[' . $pageTable . '] WITH (UPDLOCK, HOLDLOCK) WHERE url = ? OR url LIKE ?');
         $stmt->execute([$slug, $slug . '-%']);
         $taken = array_flip(array_map('strval', $stmt->fetchAll(PDO::FETCH_COLUMN)));
+        // Sayfanin Routing satirini DB trigger'i url'den acar. Slug Routing'de (baska sayfa, tip, kategori ya da
+        // silinmis sayfadan kalan satir) zaten varsa ayni Slug'a ikinci satir acilir ve site yanlis kaydi cozer.
+        foreach ($this->routingSlugs($pdo, $slug) as $routingSlug) $taken[$routingSlug] = true;
         $url = $slug;
         for ($n = 2; isset($taken[$url]); $n++) $url = $slug . '-' . $n;
         return $url;
+    }
+
+    /** @return array<int,string> bu sitede Routing'de $slug ya da $slug-N olarak kullanilan slug'lar (kucuk harf) */
+    private function routingSlugs(PDO $pdo, string $slug): array
+    {
+        $exists = $pdo->query("SELECT CASE WHEN OBJECT_ID('dbo.Routing', 'U') IS NULL THEN 0 ELSE 1 END")->fetchColumn();
+        if ((int) $exists === 0) return [];
+        $stmt = $pdo->prepare('SELECT Slug FROM dbo.Routing WHERE Site = :site AND (Slug = :slug OR Slug LIKE :like)');
+        $this->execute($stmt, ['site' => $this->siteId(), 'slug' => $slug, 'like' => $slug . '-%']);
+        // Kucultme PHP'de: Turkish collation'li DB'de LOWER('I') 'ı' olur.
+        return array_map(static function ($value): string {
+            return strtr(trim((string) $value, " /"), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz');
+        }, $stmt->fetchAll(PDO::FETCH_COLUMN));
     }
 
     // Panel Lcase(Cevir(baslik)) karsiligi: Turkce harfler ascii, digerleri "-".
