@@ -146,6 +146,9 @@ return [
     // BTRANS taşınmaz kodu öneki (kod = önek + '-' + homes.id). Boşsa önek yok, kod yalnızca homes.id.
     // 'btrans_property_code_prefix' => 'EK',
 
+    // BTRANS kayıt listesinde sanal POS filtresi (sanal_pos parametresi). Varsayılan false.
+    // 'btrans_sanal_pos_filter' => true,
+
     // Bu sitede farklı IP kısıtı gerekiyorsa override et.
     // 'allowed_ips' => ['1.2.3.4'],
 

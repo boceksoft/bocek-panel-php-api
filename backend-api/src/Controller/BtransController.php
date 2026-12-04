@@ -206,7 +206,93 @@ final class BtransController extends Controller
      */
     public function years(): void
     {
+        $this->response->success([
+            'years' => $this->availableYears($this->db->pdo()),
+        ]);
+    }
+
+    /**
+     * /btrans/records ekranının filtre seçeneklerini tek seferde döner:
+     * yıllar, aylar, gavel (kanun7464 belgeli/belgesiz) ve sanal POS.
+     * enabled=false olan filtre ekranda gösterilmez; records'a gönderilmesi de anlamsızdır.
+     *
+     * @Get("records/filters")
+     * @Get("filters")
+     */
+    public function recordFilters(): void
+    {
         $pdo = $this->db->pdo();
+
+        $monthNames = [
+            1 => 'Ocak', 2 => 'Şubat', 3 => 'Mart', 4 => 'Nisan', 5 => 'Mayıs', 6 => 'Haziran',
+            7 => 'Temmuz', 8 => 'Ağustos', 9 => 'Eylül', 10 => 'Ekim', 11 => 'Kasım', 12 => 'Aralık',
+        ];
+        $months = [];
+        foreach ($monthNames as $no => $name) {
+            $months[] = ['value' => str_pad((string) $no, 2, '0', STR_PAD_LEFT), 'label' => $name];
+        }
+
+        $sanalPosEnabled = $this->sanalPosFilterEnabled();
+        $sanalPosOptions = [];
+        if ($sanalPosEnabled) {
+            $sanalPosOptions[] = ['value' => 0, 'label' => 'Tümü'];
+            foreach ($this->virtualPosList($pdo) as $pos) {
+                $sanalPosOptions[] = ['value' => $pos['id'], 'label' => $pos['name']];
+            }
+        }
+
+        $this->response->success([
+            'years' => $this->availableYears($pdo),
+            'months' => $months,
+            'gavel' => [
+                'enabled' => $this->hasKanunTable($pdo),
+                'default' => '0',
+                'options' => [
+                    ['value' => '0', 'label' => 'Tümü'],
+                    ['value' => '1', 'label' => 'Belgeli'],
+                    ['value' => '2', 'label' => 'Belgesiz'],
+                ],
+            ],
+            'sanalPos' => [
+                'enabled' => $sanalPosEnabled,
+                'multiple' => true,
+                'default' => [0],
+                'options' => $sanalPosOptions,
+            ],
+        ]);
+    }
+
+    /**
+     * Finance.VirtualPos listesi (yoksa boş).
+     *
+     * @return array<int,array{id:int,name:string}>
+     */
+    private function virtualPosList(PDO $pdo): array
+    {
+        try {
+            $exists = $pdo->query("SELECT 1 FROM sys.objects WHERE object_id = OBJECT_ID(N'Finance.VirtualPos') AND type = N'U'");
+            if (!$exists || !$exists->fetchColumn()) {
+                return [];
+            }
+            $rows = $pdo->query('SELECT Id AS id, Name AS name FROM Finance.VirtualPos ORDER BY Id')->fetchAll(PDO::FETCH_ASSOC);
+        } catch (\Throwable $e) {
+            return [];
+        }
+
+        $list = [];
+        foreach ($rows as $row) {
+            $list[] = ['id' => (int) $row['id'], 'name' => trim((string) ($row['name'] ?? ''))];
+        }
+        return $list;
+    }
+
+    /**
+     * Rezervasyon (rez_tarihi) bulunan, 2021 sonrası yıllar.
+     *
+     * @return int[]
+     */
+    private function availableYears(PDO $pdo): array
+    {
         $years = [];
 
         try {
@@ -251,9 +337,7 @@ final class BtransController extends Controller
             $years = range(2022, max(2022, $currentYear));
         }
 
-        $this->response->success([
-            'years' => array_values(array_unique($years)),
-        ]);
+        return array_values(array_unique($years));
     }
 
     /**
@@ -266,6 +350,7 @@ final class BtransController extends Controller
      * @query perPage int Sayfa başına kayıt sayısı (varsayılan: 300)
      * @query hashurl string Kaydedilmiş bir BTRANS dosyasına ait kayıtları getirmek için hashurl
      * @query gavel int 0 = Tümü (varsayılan), 1 = Belgeli, 2 = Belgesiz
+     * @query sanal_pos string Listelenecek (seçilen) sanal POS id'leri, virgülle ayrılmış (boş ya da 0 = tümü). Yalnızca config btrans_sanal_pos_filter açıkken.
      */
     public function records(): void
     {
@@ -315,6 +400,13 @@ final class BtransController extends Controller
         $gavel = $this->normalizeGavel($pdo, $gavel);
         $sqlEkVeri .= $this->buildGavelFilter($gavel);
 
+        // Sanal POS filtresi yalnızca config btrans_sanal_pos_filter açıkken uygulanır.
+        $sanalPosEnabled = $this->sanalPosFilterEnabled();
+        $sanalPosIds = $sanalPosEnabled
+            ? $this->parseSanalPosIds($this->request->query('sanal_pos') ?? $this->request->query('sanalPos') ?? '')
+            : [];
+        $sqlEkVeri .= $this->buildSanalPosFilter($sanalPosIds);
+
         $company = $this->companySettings($pdo);
         $totalCount = $this->countPeriodRecords($pdo, $periodStart, $periodEnd, $sqlEkVeri);
 
@@ -331,6 +423,9 @@ final class BtransController extends Controller
             ],
             'filters' => [
                 'gavel' => $gavel,
+                // sanalPosEnabled false ise frontend sanal POS seçimini göstermez.
+                'sanalPosEnabled' => $sanalPosEnabled,
+                'sanalPos' => $sanalPosIds,
             ],
             'suggestedFileName' => $year . $monthStr . '-' . $page . '-' . $this->randomHash(24),
             'meta' => [
@@ -479,11 +574,18 @@ final class BtransController extends Controller
             $pdo,
             $this->request->input('gavel') ?? $this->request->query('gavel') ?? '0'
         ));
+        // Sanal POS filtresi de (config açıksa) aynı şekilde uygulanır.
+        if ($this->sanalPosFilterEnabled()) {
+            $gavelFilter .= $this->buildSanalPosFilter($this->parseSanalPosIds(
+                $this->request->input('sanal_pos') ?? $this->request->input('sanalPos')
+                    ?? $this->request->query('sanal_pos') ?? $this->request->query('sanalPos') ?? ''
+            ));
+        }
         if (!$isEmptyFile && empty($idList)) {
             $sqlEkVeri .= $gavelFilter;
         }
 
-        // Toplam kayıt sayısı (gavel filtresi dışında filtresiz)
+        // Toplam kayıt sayısı (gavel / sanal POS filtresi dışında filtresiz)
         $totalOriginal = $this->countPeriodRecords($pdo, $periodStart, $periodEnd, $gavelFilter);
         $originalProcessCount = ($originalProcessInput !== null && is_numeric($originalProcessInput))
             ? (int) $originalProcessInput
@@ -1095,6 +1197,48 @@ final class BtransController extends Controller
     private function propertyCodePrefix(): string
     {
         return (string) preg_replace('/[^A-Za-z0-9_-]/', '', (string) ($this->app['btrans_property_code_prefix'] ?? ''));
+    }
+
+    /**
+     * Sanal POS filtresi açık mı (config: btrans_sanal_pos_filter, varsayılan kapalı).
+     */
+    private function sanalPosFilterEnabled(): bool
+    {
+        return filter_var($this->app['btrans_sanal_pos_filter'] ?? false, FILTER_VALIDATE_BOOLEAN);
+    }
+
+    /**
+     * sanal_pos parametresini sayısal POS id listesine çevirir. "0" (Tümü) varsa boş liste döner.
+     *
+     * @param mixed $sanalPos virgülle ayrılmış metin veya dizi
+     * @return int[]
+     */
+    private function parseSanalPosIds($sanalPos): array
+    {
+        $parts = is_array($sanalPos) ? $sanalPos : explode(',', (string) $sanalPos);
+        $ids = [];
+        foreach ($parts as $part) {
+            $part = trim((string) $part);
+            if ($part === '' || !ctype_digit($part)) {
+                continue;
+            }
+            if ((int) $part === 0) {
+                return [];
+            }
+            $ids[] = (int) $part;
+        }
+
+        return array_values(array_unique($ids));
+    }
+
+    /**
+     * Yalnızca seçilen sanal POS'larla ödenen rezervasyonları bırakır (POS'suz kayıtlar çıkar).
+     *
+     * @param int[] $ids
+     */
+    private function buildSanalPosFilter(array $ids): string
+    {
+        return $ids ? ' AND k.VirtualPosId IN (' . implode(',', $ids) . ') ' : '';
     }
 
     /**
