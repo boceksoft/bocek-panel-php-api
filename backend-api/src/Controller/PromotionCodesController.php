@@ -6,6 +6,7 @@ namespace App\Controller;
 
 use App\Core\HttpException;
 use App\Support\LegacySql;
+use App\Support\PromotionCodeHomes;
 use PDO;
 
 /*
@@ -15,12 +16,17 @@ use PDO;
  * sayilir; reservationCount kodla yapilan tum rezervasyonlardir. Sitede gecerlilik CalculateController::promotionCode ile ayni:
  * GETDATE() BETWEEN startDate AND endDate AND stock > 0.
  *   GET  /backend-api/promotion-codes
- *   POST /backend-api/promotion-codes          { code, startDate, endDate, value, isPrice, stock }
+ *   POST /backend-api/promotion-codes          { code, startDate, endDate, value, isPrice, stock, homeIds? }
  *   POST /backend-api/promotion-codes/update   { id, ...ayni alanlar }  (sadece gonderilenler yazilir)
  *   POST /backend-api/promotion-codes/delete   { id }
  * Eski panelden farki: ayni kod iki kez eklenmez, bitis tarihi o gunun sonuna (23:59:59) yazilir ki son gun de
  * gecerli olsun, yuzde indirim 100'u gecemez ve rezervasyonda kullanilmis kodun adi degistirilemez
  * (kayitlar.promotionCode metin olarak tuttugu icin kullanim sayisi kopardi).
+ *
+ * Villa bazli kod (config promotion_code_homes, varsayilan kapali; bkz. Support/PromotionCodeHomes.php):
+ * aciksa liste homesEnabled=true, her kodda homeIds (bos = tum villalar) ve secim icin homes listesi doner;
+ * store/update homeIds[] kabul eder (gonderilmezse villalara dokunulmaz). Kapaliyken homeIds gonderilirse
+ * FEATURE_DISABLED, tablo yoksa SETUP_REQUIRED.
  */
 final class PromotionCodesController extends Controller
 {
@@ -52,8 +58,12 @@ final class PromotionCodesController extends Controller
              ORDER BY p.startDate DESC, p.id DESC"
         )->fetchAll(PDO::FETCH_ASSOC);
 
-        $codes = array_map(function (array $row) {
-            return [
+        $homesEnabled = PromotionCodeHomes::enabled($this->app);
+        $homesReady = $homesEnabled && PromotionCodeHomes::tableExists($pdo);
+        $homeMap = $homesReady ? PromotionCodeHomes::all($pdo) : [];
+
+        $codes = array_map(function (array $row) use ($homesEnabled, $homeMap) {
+            $code = [
                 'id' => (int) $row['id'],
                 'code' => trim((string) ($row['code'] ?? '')),
                 'startDate' => (string) ($row['startDate'] ?? ''),
@@ -65,9 +75,18 @@ final class PromotionCodesController extends Controller
                 'usedCount' => (int) $row['usedCount'],
                 'reservationCount' => (int) $row['reservationCount'],
             ];
+            // Bos dizi: kod tum villalarda gecerli.
+            if ($homesEnabled) $code['homeIds'] = $homeMap[(int) $row['id']] ?? [];
+            return $code;
         }, $rows);
 
-        $this->response->success(['codes' => $codes, 'siteDomain' => $this->siteDomain($pdo)]);
+        $data = ['codes' => $codes, 'siteDomain' => $this->siteDomain($pdo), 'homesEnabled' => $homesEnabled];
+        if ($homesEnabled) {
+            // Tablo yoksa panel uyari gosterir, kayitta SETUP_REQUIRED doner.
+            $data['homesSetupRequired'] = !$homesReady;
+            $data['homes'] = $this->homes($pdo);
+        }
+        $this->response->success($data);
     }
 
     /** @Post */
@@ -81,11 +100,13 @@ final class PromotionCodesController extends Controller
         $this->requireTable($pdo);
         $values = $this->values($pdo, $input, null);
         $values += ['stock' => 0, 'isPrice' => 0];
+        $homeIds = $this->homeIds($pdo, $input);
 
         $pdo->beginTransaction();
         try {
             $this->assertUniqueCode($pdo, $values['code'], 0);
             $id = $this->insertRow($pdo, 'promotionCodes', $values);
+            if ($homeIds !== null) PromotionCodeHomes::replace($pdo, $id, $homeIds);
             $pdo->commit();
         } catch (\Throwable $e) {
             if ($pdo->inTransaction()) $pdo->rollBack();
@@ -106,7 +127,8 @@ final class PromotionCodesController extends Controller
         try {
             $current = $this->requireCode($pdo, $id);
             $values = $this->values($pdo, $input, $current);
-            if ($values === []) throw new HttpException('Guncellenecek alan gereklidir.', 'VALIDATION', 422);
+            $homeIds = $this->homeIds($pdo, $input);
+            if ($values === [] && $homeIds === null) throw new HttpException('Guncellenecek alan gereklidir.', 'VALIDATION', 422);
             if (isset($values['code']) && $values['code'] !== $current['code']) {
                 if ($this->usedCount($pdo, $current['code']) > 0) {
                     throw new HttpException('Bu kod rezervasyonlarda kullanildigi icin adi degistirilemez.', 'CODE_IN_USE', 409);
@@ -119,6 +141,7 @@ final class PromotionCodesController extends Controller
                 $sets = array_map(function ($field) { return '[' . $field . '] = :' . $field; }, array_keys($values));
                 $this->execute($pdo->prepare('UPDATE dbo.promotionCodes SET ' . implode(', ', $sets) . ' WHERE id = :id'), $values + ['id' => $id]);
             }
+            if ($homeIds !== null) PromotionCodeHomes::replace($pdo, $id, $homeIds);
             $pdo->commit();
         } catch (\Throwable $e) {
             if ($pdo->inTransaction()) $pdo->rollBack();
@@ -137,10 +160,60 @@ final class PromotionCodesController extends Controller
         $id = $this->bodyId('id');
         $pdo = $this->db->pdo();
         $this->requireTable($pdo);
-        $stmt = $pdo->prepare('DELETE FROM dbo.promotionCodes WHERE id = :id');
-        $this->execute($stmt, ['id' => $id]);
-        if ($stmt->rowCount() === 0) throw new HttpException('Promosyon kodu bulunamadi.', 'NOT_FOUND', 404);
+        $pdo->beginTransaction();
+        try {
+            $stmt = $pdo->prepare('DELETE FROM dbo.promotionCodes WHERE id = :id');
+            $this->execute($stmt, ['id' => $id]);
+            if ($stmt->rowCount() === 0) throw new HttpException('Promosyon kodu bulunamadi.', 'NOT_FOUND', 404);
+            PromotionCodeHomes::deleteForCode($pdo, $id);
+            $pdo->commit();
+        } catch (\Throwable $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            throw $e;
+        }
         $this->response->success(['message' => 'Promosyon kodu silindi']);
+    }
+
+    /**
+     * Istekteki homeIds: gonderilmediyse null (villalara dokunulmaz), bos dizi = tum villalar.
+     *
+     * @param array<string,mixed> $input
+     * @return int[]|null
+     */
+    private function homeIds(PDO $pdo, array $input): ?array
+    {
+        if (!array_key_exists('homeIds', $input) || $input['homeIds'] === null) return null;
+        if (!PromotionCodeHomes::enabled($this->app)) {
+            // Panel kapaliyken alani gondermez; bos liste zararsiz oldugu icin yok sayilir.
+            if (is_array($input['homeIds']) && $input['homeIds'] === []) return null;
+            throw new HttpException('Villa bazli promosyon kodu bu sitede kapali (Villa Kiralama > Config > promotion_code_homes).', 'FEATURE_DISABLED', 403);
+        }
+        if (!PromotionCodeHomes::tableExists($pdo)) {
+            throw new HttpException('promotionCodeHomes tablosu yok; Villa Kiralama > Config ekranindan kolon setup\'ini calistirin.', 'SETUP_REQUIRED', 409);
+        }
+        return PromotionCodeHomes::normalize($pdo, $input['homeIds']);
+    }
+
+    /**
+     * Villa secimi icin liste (silinmis villalar haric; pasifler isaretli gelir).
+     *
+     * @return array<int,array{id:int,title:string,active:bool}>
+     */
+    private function homes(PDO $pdo): array
+    {
+        $columns = $this->tableColumns($pdo, 'homes');
+        $active = in_array('aktif', $columns, true) ? 'h.aktif' : '1';
+        $where = in_array('isdeleted', $columns, true) ? 'WHERE ISNULL(h.isDeleted, 0) = 0' : '';
+        $order = in_array('evkodu', $columns, true) ? 'h.evkodu ASC, h.id ASC' : 'h.id ASC';
+        $rows = $pdo->query('SELECT h.id, ' . $this->homeTitleSql('h', 'h.baslik') . ' AS title, ' . $active . ' AS active
+            FROM dbo.homes h ' . $where . ' ORDER BY ' . $order)->fetchAll(PDO::FETCH_ASSOC);
+        return array_map(function (array $row) {
+            return [
+                'id' => (int) $row['id'],
+                'title' => trim((string) ($row['title'] ?? '')),
+                'active' => (int) ($row['active'] ?? 0) === 1,
+            ];
+        }, $rows);
     }
 
     private function requireTable(PDO $pdo): void

@@ -11,7 +11,7 @@ use PDO;
  * Sitenin e-posta sabitleri (genel{dbtable}), sadece okuma.
  *   GET /backend-api/mail-site?site=1
  * Natsisa e-posta şablonu önizlemesinde {{site_*}} değişkenlerini workspace'in gerçek değerleriyle doldurmak için.
- * Değerler reservationdetail mailBilgileri.site ile aynı kurallarla üretilir (domain: web. -> www., cdn: cdn.<alan adı>/).
+ * Değerler reservationdetail mailBilgileri.site ile aynı kurallarla üretilir (domain: web. -> www., cdn: app/ config Cdn sabiti, yoksa cdn.<alan adı>/).
  */
 final class MailSiteController extends Controller
 {
@@ -53,7 +53,7 @@ final class MailSiteController extends Controller
             return;
         }
 
-        $cdn = $this->cdn($domain);
+        $cdn = $this->siteCdnConstant() ?: $this->cdn($domain);
         $mailConfig = isset($this->app['reservation_mail']) && is_array($this->app['reservation_mail']) ? $this->app['reservation_mail'] : [];
         $signature = trim((string) ($mailConfig['signature_url'] ?? ''));
         if ($signature !== '' && preg_match('#^https?://#i', $signature) !== 1) {
@@ -83,6 +83,20 @@ final class MailSiteController extends Controller
                 'imza' => $signature,
             ],
         ]);
+    }
+
+    /** Sitenin app/ config'indeki Cdn sabiti (sonda "/"); tanımsız ya da boşsa "" (o zaman alan adından üretilir). */
+    private function siteCdnConstant(): string
+    {
+        $url = defined('Cdn') ? trim((string) constant('Cdn')) : '';
+        if ($url === '') {
+            return '';
+        }
+        if (preg_match('#^https?://#i', $url) !== 1) {
+            $url = 'https://' . ltrim($url, '/');
+        }
+
+        return rtrim($url, '/') . '/';
     }
 
     /** sites.dbtable ("", "_s2" ...). Geçersiz sonek ya da tablo yoksa "". */

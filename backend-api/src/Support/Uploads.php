@@ -14,14 +14,48 @@ final class Uploads
 {
     private const MAX_BYTES = 10 * 1024 * 1024;
 
+    /** config uploads_dir (app.local.php): doluysa klasor otomatik aranmaz, dogrudan bu kullanilir. */
+    private static string $configuredDir = '';
+
+    public static function configure(array $app): void
+    {
+        self::$configuredDir = trim((string) ($app['uploads_dir'] ?? ''));
+    }
+
+    /**
+     * Gorsel yuklemelerinin uploads klasoru. Sira: config uploads_dir; {vhost}/{cdn klasoru}/resizerPHP/config.json
+     * "base"; {vhost}/httpdocs/uploads. {vhost} = backend-api'nin bir ust klasorunun ustu (orn. C:\inetpub\vhosts\site.com).
+     */
     public static function dir(): string
     {
+        if (self::$configuredDir !== '') {
+            if (!is_dir(self::$configuredDir)) {
+                throw new HttpException(
+                    'Uploads klasoru bulunamadi: ' . self::$configuredDir . ' (config/app.local.php uploads_dir ayarini kontrol edin).',
+                    'UPLOADS_DIR_INVALID',
+                    500
+                );
+            }
+            $real = realpath(self::$configuredDir);
+
+            return $real !== false ? $real : self::$configuredDir;
+        }
+
         $rootDir = dirname(__DIR__, 4);
         $cdnFolder = 'cdn';
         if (defined('Cdn')) {
-            $parsedHost = parse_url((string) constant('Cdn'), PHP_URL_HOST);
+            // Sema yoksa ("cdn.site.com") parse_url host'u bulamaz; basina // eklenir.
+            $hostOf = static function (string $url) {
+                $url = trim($url);
+                if ($url !== '' && strpos($url, '//') === false) {
+                    $url = '//' . $url;
+                }
+
+                return parse_url($url, PHP_URL_HOST);
+            };
+            $parsedHost = $hostOf((string) constant('Cdn'));
             if ($parsedHost) {
-                $domainHost = defined('Domain') ? parse_url((string) constant('Domain'), PHP_URL_HOST) : '';
+                $domainHost = defined('Domain') ? $hostOf((string) constant('Domain')) : '';
                 $cdnFolder = (strpos($parsedHost, 'www.') === 0 || ($domainHost && $parsedHost === $domainHost))
                     ? 'httpdocs'
                     : $parsedHost;
@@ -30,18 +64,29 @@ final class Uploads
 
         $uploadsDir = $rootDir . DIRECTORY_SEPARATOR . 'httpdocs' . DIRECTORY_SEPARATOR . 'uploads';
         $configPath = $rootDir . DIRECTORY_SEPARATOR . $cdnFolder . DIRECTORY_SEPARATOR . 'resizerPHP' . DIRECTORY_SEPARATOR . 'config.json';
+        $configNote = 'resizer ayari yok: ' . $configPath;
         if (@file_exists($configPath)) {
             $cdnConfig = json_decode((string) @file_get_contents($configPath), true);
             if (is_array($cdnConfig) && isset($cdnConfig['base'])) {
-                $calculated = realpath(dirname($configPath) . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, (string) $cdnConfig['base']));
+                $basePath = dirname($configPath) . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, (string) $cdnConfig['base']);
+                $calculated = realpath($basePath);
                 if ($calculated && is_dir($calculated)) {
                     $uploadsDir = $calculated;
+                } else {
+                    $configNote = 'resizer "base" klasoru yok: ' . $basePath;
                 }
+            } else {
+                $configNote = 'resizer ayarinda "base" yok: ' . $configPath;
             }
         }
 
         if (!is_dir($uploadsDir)) {
-            throw new HttpException('Uploads klasoru bulunamadi.', 'UPLOADS_DIR_INVALID', 500);
+            throw new HttpException(
+                'Uploads klasoru bulunamadi veya gecerli bir dizin degil: ' . $uploadsDir . ' (' . $configNote
+                . '). Klasoru olusturun ya da config/app.local.php icinde uploads_dir verin.',
+                'UPLOADS_DIR_INVALID',
+                500
+            );
         }
 
         return $uploadsDir;

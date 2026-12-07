@@ -4860,3 +4860,18 @@ BEGIN
 ALTER TABLE [dbo].[CustomList] ADD [FilterJson] nvarchar(MAX) NULL;
 END;
 GO
+
+-- Villa bazli promosyon kodu (config promotion_code_homes): koda bagli villalar. Kodun satiri yoksa tum villalarda gecerli.
+-- Bkz. Support/PromotionCodeHomes.php
+IF OBJECT_ID(N'[dbo].[promotionCodes]', N'U') IS NOT NULL
+    AND OBJECT_ID(N'[dbo].[promotionCodeHomes]', N'U') IS NULL
+BEGIN
+CREATE TABLE [dbo].[promotionCodeHomes]
+(
+    [id]              int IDENTITY(1,1) NOT NULL CONSTRAINT [PK_promotionCodeHomes] PRIMARY KEY,
+    [promotionCodeId] int NOT NULL,
+    [homeId]          int NOT NULL,
+    CONSTRAINT [UQ_promotionCodeHomes_code_home] UNIQUE ([promotionCodeId], [homeId])
+);
+END;
+GO

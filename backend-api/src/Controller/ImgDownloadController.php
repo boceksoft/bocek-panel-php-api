@@ -8,7 +8,7 @@ use App\Support\Uploads;
 use PDO;
 
 /*
- * Ilan detaylarinda fotograf yÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¼klemek iÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â§in endpoint.
+ * Ilan detaylarinda fotograf yuklemek icin endpoint.
  */
 final class ImgDownloadController extends Controller
 {
@@ -31,41 +31,15 @@ final class ImgDownloadController extends Controller
             $fileName = $stmt->fetchColumn();
             
             if ($fileName) {
-                // Delete file from disk
-                $rootDir = dirname(__DIR__, 4);
-                $cdnFolder = 'cdn';
-                if (defined('Cdn')) {
-                    $parsedHost = parse_url(Cdn, PHP_URL_HOST);
-                    if ($parsedHost) {
-                        $domainHost = defined('Domain') ? parse_url(Domain, PHP_URL_HOST) : '';
-                        if (strpos($parsedHost, 'www.') === 0 || ($domainHost && $parsedHost === $domainHost)) {
-                            $cdnFolder = 'httpdocs';
-                        } else {
-                            $cdnFolder = $parsedHost;
-                        }
-                    }
-                }
-                
-                $configPath = $rootDir . DIRECTORY_SEPARATOR . $cdnFolder . DIRECTORY_SEPARATOR . 'resizerPHP' . DIRECTORY_SEPARATOR . 'config.json';
-                $uploadsDir = $rootDir . DIRECTORY_SEPARATOR . 'httpdocs' . DIRECTORY_SEPARATOR . 'uploads'; 
-                
-                if (@file_exists($configPath)) {
-                    $cdnConfigStr = @file_get_contents($configPath);
-                    if ($cdnConfigStr) {
-                        $cdnConfig = json_decode($cdnConfigStr, true);
-                        if ($cdnConfig && isset($cdnConfig['base'])) {
-                            $baseRelative = str_replace('/', DIRECTORY_SEPARATOR, $cdnConfig['base']);
-                            $resizerDir = dirname($configPath);
-                            $calculatedUploads = realpath($resizerDir . DIRECTORY_SEPARATOR . $baseRelative);
-                            if ($calculatedUploads && is_dir($calculatedUploads)) {
-                                $uploadsDir = $calculatedUploads;
-                            }
-                        }
-                    }
+                // Delete file from disk (uploads bulunamazsa sadece DB kaydi silinir)
+                try {
+                    $uploadsDir = Uploads::dir();
+                } catch (HttpException $e) {
+                    $uploadsDir = '';
                 }
                 
                 $targetFile = $uploadsDir . DIRECTORY_SEPARATOR . 'property' . DIRECTORY_SEPARATOR . $villaId . DIRECTORY_SEPARATOR . $fileName;
-                if (@file_exists($targetFile)) {
+                if ($uploadsDir !== '' && @file_exists($targetFile)) {
                     @unlink($targetFile);
                 }
                 
@@ -89,7 +63,7 @@ final class ImgDownloadController extends Controller
         }
 
         if (!$villaId || !is_numeric($villaId)) {
-            throw new HttpException('villaId eksik veya geÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â§ersiz.', 'INVALID_VILLA_ID', 400);
+            throw new HttpException('villaId eksik veya gecersiz.', 'INVALID_VILLA_ID', 400);
         }
         // Villa var mi?
         $stmtVilla = $this->db->pdo()->prepare('SELECT COUNT(*) FROM homes WHERE id = :id');
@@ -129,7 +103,7 @@ final class ImgDownloadController extends Controller
             return;
         }
 
-        // Sadece resim olmadan kapak/sira gÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¼ncellemesi
+        // Sadece resim olmadan kapak/sira guncellemesi
         if ($uploadId && (!isset($_FILES['image']) || $_FILES['image']['error'] !== UPLOAD_ERR_OK)) {
             if ($sira !== null && is_numeric($sira)) {
                 $stmtUpdate = $this->db->pdo()->prepare("UPDATE dbo.upload SET sira = :sira WHERE uploadID = :id AND islm = 'emlak' AND islm_id = :villaId");
@@ -144,7 +118,7 @@ final class ImgDownloadController extends Controller
                     $stmtCover->execute(['filename' => $fileName, 'villaId' => $villaId]);
                 }
             }
-            $this->response->success(['message' => 'Bilgiler gÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¼ncellendi.']);
+            $this->response->success(['message' => 'Bilgiler guncellendi.']);
             return;
         } 
 
@@ -168,7 +142,7 @@ final class ImgDownloadController extends Controller
             throw new HttpException('Gecerli bir dosya yuklenmedi: ' . $reason, 'UPLOAD_FAILED', 400);
         }
 
-        // MIME ve Dosya Tipi KontrolÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¼
+        // MIME ve Dosya Tipi Kontrolu
         // Villa fotograflari sadece JPEG (sitede PNG/WEBP kullanilmiyor).
         $allowedMimes = ['image/jpeg'];
         // fileinfo eklentisi kapali sunucularda getimagesize'a duser.
@@ -178,47 +152,13 @@ final class ImgDownloadController extends Controller
             throw new HttpException('Sadece JPG / JPEG fotograf yuklenebilir.', 'INVALID_FILE_TYPE', 400);
         }
 
-        // Maksimum boyut (ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“rn: 10MB)
+        // Maksimum boyut (Orn: 10MB)
         if ($_FILES['image']['size'] > 10 * 1024 * 1024) {
             throw new HttpException('Dosya boyutu 10MB limitini asiyor.', 'FILE_TOO_LARGE', 400);
         }
 
-        $rootDir = dirname(__DIR__, 4);
-        
-        $cdnFolder = 'cdn';
-        if (defined('Cdn')) {
-            $parsedHost = parse_url(Cdn, PHP_URL_HOST);
-            if ($parsedHost) {
-                $domainHost = defined('Domain') ? parse_url(Domain, PHP_URL_HOST) : '';
-                if (strpos($parsedHost, 'www.') === 0 || ($domainHost && $parsedHost === $domainHost)) {
-                    $cdnFolder = 'httpdocs';
-                } else {
-                    $cdnFolder = $parsedHost;
-                }
-            }
-        }
-        
-        $configPath = $rootDir . DIRECTORY_SEPARATOR . $cdnFolder . DIRECTORY_SEPARATOR . 'resizerPHP' . DIRECTORY_SEPARATOR . 'config.json';
-        $uploadsDir = $rootDir . DIRECTORY_SEPARATOR . 'httpdocs' . DIRECTORY_SEPARATOR . 'uploads'; 
-
-        if (@file_exists($configPath)) {
-            $cdnConfigStr = @file_get_contents($configPath);
-            if ($cdnConfigStr) {
-                $cdnConfig = json_decode($cdnConfigStr, true);
-                if ($cdnConfig && isset($cdnConfig['base'])) {
-                    $baseRelative = str_replace('/', DIRECTORY_SEPARATOR, $cdnConfig['base']);
-                    $resizerDir = dirname($configPath);
-                    $calculatedUploads = realpath($resizerDir . DIRECTORY_SEPARATOR . $baseRelative);
-                    if ($calculatedUploads && is_dir($calculatedUploads)) {
-                        $uploadsDir = $calculatedUploads;
-                    }
-                }
-            }
-        }  
-
-        if (!is_dir($uploadsDir)) {
-            throw new HttpException('Uploads klasÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¶rÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¼ bulunamadi veya geÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â§erli bir dizin degil: ' . $uploadsDir, 'UPLOADS_DIR_INVALID', 500);
-        }
+        // Klasor: config uploads_dir, yoksa resizerPHP/config.json "base", yoksa {vhost}/httpdocs/uploads (bkz. Uploads::dir).
+        $uploadsDir = Uploads::dir();
 
         // Villa fotograflari uploads/property/{villaId}/ altina yazilir (silme de ayni klasorden yapar).
         $productDir = $uploadsDir . DIRECTORY_SEPARATOR . 'property';
@@ -237,7 +177,7 @@ final class ImgDownloadController extends Controller
         $villaDir = $productDir . DIRECTORY_SEPARATOR . $villaId;
         if (!is_dir($villaDir)) {
             if (!@mkdir($villaDir, 0755, true)) {
-                throw new HttpException('villa klasÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¶rÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¼ olusturulamadi.', 'MKDIR_FAILED', 500);
+                throw new HttpException('villa klasoru olusturulamadi.', 'MKDIR_FAILED', 500);
             }
         } 
 
@@ -288,7 +228,7 @@ final class ImgDownloadController extends Controller
 
             } catch (\Exception $e) {
                 @unlink($targetFile);
-                throw new HttpException('Veritabanina kaydedilemedigi iÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â§in dosya geri silindi: ' . $e->getMessage(), 'DB_INSERT_FAILED', 500);
+                throw new HttpException('Veritabanina kaydedilemedigi icin dosya geri silindi: ' . $e->getMessage(), 'DB_INSERT_FAILED', 500);
             }
 
             $uploadId = $this->db->pdo()->lastInsertId();
@@ -496,29 +436,9 @@ final class ImgDownloadController extends Controller
         ]);
     }
 
-    // uploads klasoru: download() ile ayni kural (CDN klasoru -> resizerPHP/config.json "base").
     private function uploadsDir(): string
     {
-        $rootDir = dirname(__DIR__, 4);
-        $cdnFolder = 'cdn';
-        if (defined('Cdn')) {
-            $parsedHost = parse_url(Cdn, PHP_URL_HOST);
-            if ($parsedHost) {
-                $domainHost = defined('Domain') ? parse_url(Domain, PHP_URL_HOST) : '';
-                $cdnFolder = strpos($parsedHost, 'www.') === 0 || ($domainHost && $parsedHost === $domainHost) ? 'httpdocs' : $parsedHost;
-            }
-        }
-        $configPath = $rootDir . DIRECTORY_SEPARATOR . $cdnFolder . DIRECTORY_SEPARATOR . 'resizerPHP' . DIRECTORY_SEPARATOR . 'config.json';
-        $uploadsDir = $rootDir . DIRECTORY_SEPARATOR . 'httpdocs' . DIRECTORY_SEPARATOR . 'uploads';
-        $config = @file_exists($configPath) ? json_decode((string) @file_get_contents($configPath), true) : null;
-        if (is_array($config) && isset($config['base'])) {
-            $calculated = realpath(dirname($configPath) . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, (string) $config['base']));
-            if ($calculated && is_dir($calculated)) $uploadsDir = $calculated;
-        }
-        if (!is_dir($uploadsDir)) {
-            throw new HttpException('Uploads klasoru bulunamadi: ' . $uploadsDir, 'UPLOADS_DIR_INVALID', 500);
-        }
-        return $uploadsDir;
+        return Uploads::dir();
     }
 
     /**

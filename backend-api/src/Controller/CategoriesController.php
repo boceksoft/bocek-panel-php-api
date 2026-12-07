@@ -406,38 +406,9 @@ final class CategoriesController extends Controller
         $this->response->success(['message' => 'Gorsel silindi', 'fileDeleted' => $fileDeleted]);
     }
 
-    // ImgDownloadController ile ayni uploads klasoru cozumlemesi (resizerPHP/config.json "base").
     private function uploadsDir(): string
     {
-        $rootDir = dirname(__DIR__, 4);
-        $cdnFolder = 'cdn';
-        if (defined('Cdn')) {
-            $parsedHost = parse_url((string) constant('Cdn'), PHP_URL_HOST);
-            if ($parsedHost) {
-                $domainHost = defined('Domain') ? parse_url((string) constant('Domain'), PHP_URL_HOST) : '';
-                $cdnFolder = (strpos($parsedHost, 'www.') === 0 || ($domainHost && $parsedHost === $domainHost))
-                    ? 'httpdocs'
-                    : $parsedHost;
-            }
-        }
-
-        $uploadsDir = $rootDir . DIRECTORY_SEPARATOR . 'httpdocs' . DIRECTORY_SEPARATOR . 'uploads';
-        $configPath = $rootDir . DIRECTORY_SEPARATOR . $cdnFolder . DIRECTORY_SEPARATOR . 'resizerPHP' . DIRECTORY_SEPARATOR . 'config.json';
-        if (@file_exists($configPath)) {
-            $cdnConfig = json_decode((string) @file_get_contents($configPath), true);
-            if (is_array($cdnConfig) && isset($cdnConfig['base'])) {
-                $calculated = realpath(dirname($configPath) . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, (string) $cdnConfig['base']));
-                if ($calculated && is_dir($calculated)) {
-                    $uploadsDir = $calculated;
-                }
-            }
-        }
-
-        if (!is_dir($uploadsDir)) {
-            throw new \App\Core\HttpException('Uploads klasoru bulunamadi.', 'UPLOADS_DIR_INVALID', 500);
-        }
-
-        return $uploadsDir;
+        return Uploads::dir();
     }
 
     // HomesController::cdnBase ile ayni: Cdn yoksa Domain, gorseller /uploads/small/ uzerinden.

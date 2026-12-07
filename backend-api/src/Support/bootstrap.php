@@ -31,6 +31,9 @@ $app['_config_path'] = $appConfigPath;
 $app['_local_config_path'] = $localConfigPath;
 $app['_local_config_loaded'] = $localConfigLoaded;
 
+// Gorsel yuklemelerinin uploads klasoru (app.local.php 'uploads_dir' ile ezilebilir).
+\App\Support\Uploads::configure($app);
+
 // Repo dışındaki config: $config['db'] ve Domain sabitini tanımlar.
 $config = [];
 if (is_file($app['external_config_path'])) {

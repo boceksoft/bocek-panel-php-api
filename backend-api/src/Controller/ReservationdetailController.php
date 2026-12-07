@@ -739,7 +739,7 @@ final class ReservationdetailController extends Controller
             'id' => $siteId,
             'adi' => $siteName,
             'domain' => str_replace('web.', 'www.', $domain),
-            'cdn' => $this->cdnFromDomain($domain),
+            'cdn' => $this->siteCdnConstant() ?: $this->cdnFromDomain($domain),
             'telefon' => $g('telefon'),
             'gsm' => $g('gsm'),
             // Rezervasyon hattı (genel.rez_tel; garantivillam sözleşmesi "Tel. : telefon - rez_tel").
@@ -1215,6 +1215,20 @@ final class ReservationdetailController extends Controller
         }
 
         return $html;
+    }
+
+    /** Sitenin app/ config'indeki Cdn sabiti (sonda "/"); tanımsız ya da boşsa "" (o zaman alan adından üretilir). */
+    private function siteCdnConstant(): string
+    {
+        $url = defined('Cdn') ? trim((string) constant('Cdn')) : '';
+        if ($url === '') {
+            return '';
+        }
+        if (preg_match('#^https?://#i', $url) !== 1) {
+            $url = 'https://' . ltrim($url, '/');
+        }
+
+        return rtrim($url, '/') . '/';
     }
 
     /** "https://web.site.com" / "https://www.site.com" / "https://site.com" -> "https://cdn.site.com/". */

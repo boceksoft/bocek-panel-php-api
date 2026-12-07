@@ -666,7 +666,7 @@ WHERE h.id = {$entityId}";
         $depozitodanDus = 0;
 
         if ($promotionCode !== '') {
-            $code = $this->promotionCode($pdo, $promotionCode);
+            $code = $this->promotionCode($pdo, $promotionCode, $entityId);
             if ($code) {
                 $oldPrice = $price;
                 $promotionDiscountPrice = !empty($code['isPrice'])
@@ -995,9 +995,12 @@ WHERE h.id = {$entityId}";
     }
 
     /**
+     * Gecerli kod (tarih araliginda, stok > 0). Config promotion_code_homes aciksa ve koda villa secilmisse kod sadece
+     * o villalarda gecerlidir (Support/PromotionCodeHomes); baska villada null doner, indirim uygulanmaz.
+     *
      * @return array<string,mixed>|null
      */
-    private function promotionCode(PDO $pdo, string $promotionCode)
+    private function promotionCode(PDO $pdo, string $promotionCode, int $entityId)
     {
         $stmt = $pdo->prepare(
             'SELECT *
@@ -1008,8 +1011,10 @@ WHERE h.id = {$entityId}";
         );
         $stmt->execute(['code' => $promotionCode]);
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$row) return null;
+        if (!\App\Support\PromotionCodeHomes::allows($pdo, $this->app, (int) $row['id'], $entityId)) return null;
 
-        return $row ?: null;
+        return $row;
     }
 
     /**

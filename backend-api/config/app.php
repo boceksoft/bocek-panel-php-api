@@ -74,6 +74,13 @@ return [
     // Bkz. src/Controller/FaqController.php
     'faq_management' => false,
 
+    // true: promosyon kodu sadece secilen villalarda gecerli olabilir. Promosyon Kodlari ekraninda "Gecerli villalar"
+    // secimi cikar; secim dbo.promotionCodeHomes'a yazilir (kolon setup'i olusturur). Villa secilmeyen kod eskisi gibi tum
+    // villalarda gecerlidir. Fiyat hesabi (calculate) kodu secilmeyen villada uygulamaz.
+    // false (varsayilan): secim yok, tablo okunmaz; tum kodlar tum villalarda gecerli. Villa Kiralama > Config ekranindan
+    // degistirilir. Bkz. src/Support/PromotionCodeHomes.php
+    'promotion_code_homes' => false,
+
     // Ilan detayinda (yeni ilan / duzenleme) gosterilecek site-ozel ek homes alanlari. Her panelde olmayan alanlar
     // oldugu icin varsayilan bos; Villa Kiralama > Config ekranindan secilir. Katalog: src/Support/HomesExtraFields.php
     // takvimadi, orj_ad, ekstra, rez_takibi, rez_takip_yeri, rez_takip_yeri_adi, oda_sayisi, m2, kat_sayisi,
@@ -570,6 +577,7 @@ return [
         'destinations_short_description' => 'bool',
         'seo_meta_keywords' => 'bool',
         'faq_management' => 'bool',
+        'promotion_code_homes' => 'bool',
         'homes_discount_type' => 'bool',
         'homes_discount_types' => 'array',
         'guest_movements_home_id_column' => 'bool',
