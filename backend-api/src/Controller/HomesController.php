@@ -246,10 +246,17 @@ final class HomesController extends Controller
             ? "LTRIM(RTRIM(ISNULL(CONVERT(nvarchar(255), h.evkodu), N''))) AS evkodu, "
             : "N'' AS evkodu, ";
 
+        // Hasar depozitosu: homes.hasar{site soneki} (yoksa homes.hasar); villanin dovizinde girilir, fiyat gibi
+        // secilen dovize cevrilir (CalculateController damage_deposit ile ayni kaynak).
+        $hasarColumn = ($dbt !== '' && $this->homesHasColumn($pdo, 'hasar' . $dbt)) ? 'hasar' . $dbt : 'hasar';
+        $hasarExpr = $this->homesHasColumn($pdo, $hasarColumn)
+            ? "ISNULL(TRY_CONVERT(decimal(18, 2), NULLIF(CONVERT(varchar(64), h.[{$hasarColumn}]), '')), 0)"
+            : null;
+
         $sql = $this->buildSql(compact(
             'dbt', 'doviz', 'takvimSelect', 'hedefKur', 'ksqlx', 'ksql', 'nettarihSql',
             'takvimCross', 'hasDate', 't1', 't2', 'dsql2', 'takvimWhere', 'includeInactive', 'onlyInactive',
-            'gun', 'kisasureli', 'availabilitySelect', 'evkoduSelect', 'finRateId', 'finCurrencyId'
+            'gun', 'kisasureli', 'availabilitySelect', 'evkoduSelect', 'finRateId', 'finCurrencyId', 'hasarExpr'
         ));
 
         // Dinamik WHERE
@@ -578,6 +585,7 @@ final class HomesController extends Controller
             if (isset($row['fiyat'])) {
                 $row['fiyat'] = (int) round((float) $row['fiyat']);
             }
+            $row['hasar_depozitosu'] = (int) ($row['hasar_depozitosu'] ?? 0);
             if (isset($row['girisbosluk']) && (int) $row['girisbosluk'] === 999) {
                 $row['girisbosluk'] = null;
             }
@@ -677,6 +685,7 @@ final class HomesController extends Controller
         $homeRate = "TRY_CONVERT(decimal(18, 6), NULLIF(CONVERT(varchar(64), h.kur), ''))";
         $currencyRate = 'rate_num.rate';
         $price = '(fiyatlar_num.sqfiyat + ISNULL(cleaning_fee.val, 0))';
+        $hasarExpr = $c['hasarExpr'] ?? null;
 
         $finRateId = (int) ($c['finRateId'] ?? 0);
         $finCurrencyId = (int) ($c['finCurrencyId'] ?? 0);
@@ -774,8 +783,16 @@ SELECT
             WHEN '{$c['doviz']}' = 'tl' THEN ({$price} * {$currencyRate})
             ELSE ({$price} * {$currencyRate} / NULLIF({$c['hedefKur']}, 0))
         END), 0
-    ) AS INT) AS fiyat, 
-    {$c['ksqlx']}   
+    ) AS INT) AS fiyat,
+    " . ($hasarExpr !== null ? "CAST(ROUND(
+        (CASE
+            WHEN h.doviz = '{$c['doviz']}' THEN {$hasarExpr}
+            WHEN h.doviz = 'tl' THEN ({$hasarExpr} / NULLIF({$c['hedefKur']}, 0))
+            WHEN '{$c['doviz']}' = 'tl' THEN ({$hasarExpr} * {$currencyRate})
+            ELSE ({$hasarExpr} * {$currencyRate} / NULLIF({$c['hedefKur']}, 0))
+        END), 0
+    ) AS INT)" : '0') . " AS hasar_depozitosu,
+    {$c['ksqlx']}
     h.banyo, 
     " . (empty($c['includeInactive']) ? '' : "h.aktif{$c['dbt']} AS aktif,") . "
     d1.baslik{$c['dbt']} + ' / ' + d2.baslik{$c['dbt']} AS bolgebaslik,
