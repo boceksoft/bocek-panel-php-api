@@ -21,6 +21,9 @@ final class CalculateController extends Controller
     /** Hariç tutulan rezervasyonun Kiralama Takvimi numarası (dolu.ReservationId). KT'den içe aktarılan kopya satırlar da bununla hariç tutulur. */
     private $excludeCalendarReservationId = 0;
 
+    /** Panel: KT rezervasyonu üstlenilirken (ktReservationId) hesaplanıyor; panel modu gibi davranır. */
+    private $panelTakeover = false;
+
     /** @var array<string,bool> */
     private $columnCache = [];
 
@@ -39,6 +42,7 @@ final class CalculateController extends Controller
      * @query selectedServices string Secili ekstra servis id listesi
      * @query site int Site kimligi
      * @query excludeReservationId int Doluluk kontrolunde haric tutulacak rezervasyon (kayitlar.id). Panelde mevcut rezervasyon duzenlenirken kendi kaydina takilmamasi icin.
+     * @query ktReservationId int Panel: üstlenilen Kiralama Takvimi rezervasyonu (dolu.ReservationId). KT'nin dolu satırı ve KT kontrolünde kendisi haric tutulur.
      * @query checkCalendar bool 1 ise villa Kiralama Takvimi'ne bagliysa panel API'si uzerinden Reservation/CheckFromPanel kontrolu de yapilir (sadece panel kullanir).
      */
     public function index(): void
@@ -67,6 +71,13 @@ final class CalculateController extends Controller
                 ['id' => $this->excludeReservationId]
             );
             $this->excludeCalendarReservationId = $row ? (int) $row['ReservationId'] : 0;
+        }
+        // Panel: KT'de başka firmanın onayladığı rezervasyon panele işlenirken (reservations-create ktReservationId)
+        // KT'nin dolu satırına (kayitid -1) takılmasın.
+        $takeoverId = max(0, (int) $this->param('ktReservationId', 0));
+        if ($takeoverId > 0 && $this->excludeCalendarReservationId <= 0 && $this->hasColumn($pdo, 'dbo.dolu', 'ReservationId')) {
+            $this->excludeCalendarReservationId = $takeoverId;
+            $this->panelTakeover = true;
         }
         $calendarHome = $this->calendarHome($pdo, $entityId);
         $availability = $this->localAvailability($pdo, $entityId, $start, $end, $calendarHome);
@@ -113,7 +124,7 @@ final class CalculateController extends Controller
                 // Eski panel (ajax.asp islm=hesapla) fiyat hesaplarken Kiralama Takvimi'ne hiç sormaz; KT kontrolü
                 // "Opsiyona Al"da yapılır (WhatsApp opsiyonu orada devralınır). Bu yüzden KT'deki opsiyon / sıra / kural
                 // fiyatı engellemez, uyarı olur. Sadece KT'de onaylı rezervasyon (UnavailableHasApproved) engeller.
-                if ($this->excludeReservationId > 0 || $calendarCheck['status'] !== 'UnavailableHasApproved') {
+                if ($this->excludeReservationId > 0 || $this->panelTakeover || $calendarCheck['status'] !== 'UnavailableHasApproved') {
                     // Panel: mevcut rezervasyonda KT durumu (sıra, opsiyon vb.) fiyatı engellemez; uyarı olarak döner.
                     $json['warnings'][] = 'Kiralama Takvimi: ' . $calendarMessage;
                 } else {
@@ -493,7 +504,7 @@ final class CalculateController extends Controller
                     'Source' => 'local',
                 ];
                 // Panel (excludeReservationId) veya debug: hangi dolu satırına takıldığı. Site ön yüzüne açılmaz.
-                if ($this->excludeReservationId > 0 || !empty($this->app['debug'])) {
+                if ($this->excludeReservationId > 0 || $this->panelTakeover || !empty($this->app['debug'])) {
                     $response['Conflict'] = [
                         'doluId' => (int) $conflict['id'],
                         'kayitid' => $conflict['kayitid'] !== null ? (int) $conflict['kayitid'] : null,
@@ -643,7 +654,7 @@ WHERE h.id = {$entityId}";
         }
         // Panelde mevcut rezervasyon düzenlenirken (excludeReservationId) villa yayından kalkmış olsa da fiyat hesaplanır; uyarı döner.
         $inactiveHome = (string) $home['aktif'] !== '1';
-        if ($inactiveHome && $this->excludeReservationId <= 0) {
+        if ($inactiveHome && $this->excludeReservationId <= 0 && !$this->panelTakeover) {
             return ['error' => 'Villa aktif degil.'];
         }
 

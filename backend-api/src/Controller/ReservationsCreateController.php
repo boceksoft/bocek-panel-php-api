@@ -27,6 +27,12 @@ use PDO;
  * (reservation-update ile aynı kural). Aynı gün çıkış-giriş çakışma değildir.
  * İstisna: Kiralama Takvimi'ne bağlı villada opsiyon (durum 1) engellemez. Eski panel gibi kayıt "Onay Bekliyor"
  * açılır; KT kontrolü "Opsiyona Al"da (reservation-status) yapılır, WhatsApp opsiyonu orada devralınır.
+ *
+ * KT rezervasyonunu üstlenme (ktReservationId): Kiralama Takvimi'nde başka firmanın onayladığı, panelde kaydı
+ * olmayan (dolu.durum 3, kayitid -1) rezervasyonun bilgileri panele girilir; kendi yönettiği villanın
+ * rezervasyonları panelden takip edilsin diye. Panel karşılığı: Son İşlemler "Rez. Oluştur" ->
+ * yeni_kayit_ekle.asp?reservationid=X -> scripts.asp kayit_ekle (doluid). Yeni dolu satırı açılmaz, KT'nin satırına
+ * kayitid yazılır; rezervasyon onaylı (3) açılır, KT'ye bir şey gönderilmez, müşteriye bildirim gitmez.
  */
 final class ReservationsCreateController extends Controller
 {
@@ -93,6 +99,7 @@ final class ReservationsCreateController extends Controller
     public function index(): void
     {
         $pdo = $this->db->pdo();
+        $ktReservationId = max(0, (int) $this->request->query('ktReservationId', 0));
         $kayitlar = $this->columns($pdo, 'dbo.kayitlar');
         $has = function (string $name) use ($kayitlar): bool {
             return $name !== '' && isset($kayitlar[strtolower($name)]);
@@ -157,6 +164,8 @@ final class ReservationsCreateController extends Controller
                     'komisyonTabani' => $supportsGeneral ? ReservationDiscountModel::commissionBase($discount) : 'gross',
                 ],
             ],
+            // ?ktReservationId=X: üstlenilecek KT rezervasyonu (formu doldurmak için). Yoksa alan gelmez.
+            'devral' => $ktReservationId > 0 ? $this->takeover($pdo, $ktReservationId) : null,
         ]);
     }
 
@@ -181,6 +190,7 @@ final class ReservationsCreateController extends Controller
      * @body doviz string tl|dolar|euro|pound (ya da TRY|USD|EUR|GBP; varsayılan tl)
      * @body tur int 1 Ön ödeme (varsayılan), 2 Tamamı
      * @body odeme int Ödeme şekli 1-6
+     * @body ktReservationId int KT rezervasyonunu üstlen (dolu.ReservationId). Villa ve tarihler KT satırıyla aynı olmalı.
      */
     public function create(): void
     {
@@ -238,7 +248,26 @@ final class ReservationsCreateController extends Controller
             throw new HttpException('Geçersiz ödeme şekli.', 'VALIDATION', 422);
         }
 
-        $this->assertNoOverlap($pdo, $homeId, $in, $out);
+        // KT rezervasyonunu üstlenme: KT'nin dolu satırı kullanılır (yeni satır açılmaz).
+        $takeoverDoluId = 0;
+        $ktReservationId = max(0, (int) ($body['ktReservationId'] ?? 0));
+        if ($ktReservationId > 0) {
+            $takeover = $this->takeover($pdo, $ktReservationId);
+            if ($takeover['durum'] !== 'uygun') {
+                throw new HttpException($takeover['mesaj'], 'TAKEOVER_' . strtoupper($takeover['durum']), 409);
+            }
+            if ($takeover['evid'] !== $homeId || $takeover['girisTarihi'] !== $in || $takeover['cikisTarihi'] !== $out) {
+                throw new HttpException(
+                    'Villa ve tarihler Kiralama Takvimi\'ndeki rezervasyonla aynı olmalı ('
+                    . $takeover['girisTarihi'] . ' - ' . $takeover['cikisTarihi'] . ').',
+                    'VALIDATION',
+                    422
+                );
+            }
+            $takeoverDoluId = $takeover['doluId'];
+        }
+
+        $this->assertNoOverlap($pdo, $homeId, $in, $out, $takeoverDoluId);
 
         // ------------------------------------------------------------ kayitlar satırı (sadece sitede olan kolonlar)
         $now = date('Y-m-d H:i:s');
@@ -325,7 +354,7 @@ final class ReservationsCreateController extends Controller
 
         // ------------------------------------------------------------ yaz
         $id = 0;
-        $this->transaction($pdo, function () use ($pdo, $values, $doluColumns, $homeId, $in, $out, $customer, $changes, &$id) {
+        $this->transaction($pdo, function () use ($pdo, $values, $doluColumns, $homeId, $in, $out, $customer, $changes, $takeoverDoluId, $ktReservationId, &$id) {
             $columns = array_keys($values);
             $params = [];
             $placeholders = [];
@@ -340,6 +369,27 @@ final class ReservationsCreateController extends Controller
             $id = (int) $pdo->lastInsertId();
             if ($id <= 0) {
                 throw new HttpException('Rezervasyon numarası alınamadı.', 'CREATE_FAILED', 500);
+            }
+
+            if ($takeoverDoluId > 0) {
+                // Panel (scripts.asp kayit_ekle, doluid): update dolu set kayitid = X where id = doluid.
+                // kayitid koşulu: aynı anda iki kişi üstlenirse ikincisi geri alınır.
+                $stmt = $pdo->prepare(
+                    'UPDATE dolu SET kayitid = :id WHERE id = :doluId AND durum = 3 AND (kayitid IS NULL OR kayitid <= 0)'
+                );
+                $this->execute($stmt, [':id' => $id, ':doluId' => $takeoverDoluId]);
+                if ($stmt->rowCount() !== 1) {
+                    throw new HttpException('Bu rezervasyon az önce panele işlendi ya da KT\'de değişti. Sayfayı yenileyin.', 'TAKEOVER_CONFLICT', 409);
+                }
+                $this->log(
+                    $pdo,
+                    $id,
+                    $id . ' numaralı rezervasyonu Kiralama Takvimi\'ndeki ' . $ktReservationId . ' numaralı rezervasyondan oluşturdu.',
+                    'rezervasyon-olustur-kt',
+                    $changes
+                );
+
+                return;
             }
 
             // Takvim satırı (panel: INSERT INTO dolu (emlak, tarih, tarih2, musteri, Durum, Kayitid)).
@@ -367,7 +417,7 @@ final class ReservationsCreateController extends Controller
             $this->log($pdo, $id, $id . ' numaralı yeni rezervasyon oluşturdu.', 'rezervasyon-olustur', $changes);
         });
 
-        $this->response->success(['id' => $id, 'durum' => 0]);
+        $this->response->success(['id' => $id, 'durum' => $takeoverDoluId > 0 ? 3 : 0]);
     }
 
     // ---------------------------------------------------------------- kurallar
@@ -376,16 +426,21 @@ final class ReservationsCreateController extends Controller
      * Aynı villada aktif rezervasyon (dolu.durum 1 opsiyon / 3 onaylı) ya da kapatılmış tarih (dolu_fake.durum 3)
      * ile çakışma varsa 409 (reservation-update ile aynı).
      */
-    private function assertNoOverlap(PDO $pdo, int $homeId, string $in, string $out): void
+    private function assertNoOverlap(PDO $pdo, int $homeId, string $in, string $out, int $excludeDoluId = 0): void
     {
+        $params = [':home' => $homeId, ':in' => $in, ':out' => $out];
+        if ($excludeDoluId > 0) {
+            $params[':exclude'] = $excludeDoluId;
+        }
         $conflict = $this->fetchOne(
             $pdo,
             'SELECT TOP 1 kayitid, durum, CONVERT(varchar(10), tarih, 104) AS t1, CONVERT(varchar(10), tarih2, 104) AS t2
              FROM dolu
              WHERE emlak = :home AND durum IN (' . ($this->isCalendarHome($pdo, $homeId) ? '3' : '1, 3') . ')
-               AND CONVERT(date, tarih) < :out AND CONVERT(date, tarih2) > :in
+               AND CONVERT(date, tarih) < :out AND CONVERT(date, tarih2) > :in'
+            . ($excludeDoluId > 0 ? ' AND id <> :exclude' : '') . '
              ORDER BY tarih',
-            [':home' => $homeId, ':in' => $in, ':out' => $out]
+            $params
         );
         if ($conflict) {
             $status = (int) $conflict['durum'] === 1 ? 'opsiyonlu' : 'onaylı';
@@ -414,6 +469,64 @@ final class ReservationsCreateController extends Controller
                 );
             }
         }
+    }
+
+    /**
+     * Üstlenilecek KT rezervasyonu (dolu.ReservationId). Panel: yeni_kayit_ekle.asp?reservationid=X.
+     * durum: uygun (durum 3, kayitid -1/boş), mevcut (panelde kaydı var: kayitid), onaysiz (KT'de onaylı değil),
+     * bulunamadi (villa panele bağlı değil ya da satır yok).
+     *
+     * @return array{durum:string,mesaj:string,doluId:int,evid:int,villaAdi:string,girisTarihi:string,cikisTarihi:string,musteri:string,kayitid:int|null}
+     */
+    private function takeover(PDO $pdo, int $ktReservationId): array
+    {
+        $result = [
+            'durum' => 'bulunamadi',
+            'mesaj' => 'Bu rezervasyon panelin takviminde bulunamadı. Villa panele bağlı olmayabilir.',
+            'ktReservationId' => $ktReservationId,
+            'doluId' => 0, 'evid' => 0, 'villaAdi' => '', 'girisTarihi' => '', 'cikisTarihi' => '', 'musteri' => '',
+            'kayitid' => null,
+        ];
+        if (!isset($this->columns($pdo, 'dbo.dolu')['reservationid'])) {
+            return $result;
+        }
+
+        // Panelde kaydı olan satır öne alınır: aynı KT rezervasyonu iki kez işlenmesin.
+        $row = $this->fetchOne(
+            $pdo,
+            'SELECT TOP 1 d.id, d.emlak, d.durum, d.kayitid, d.musteri, h.baslik,
+                    CONVERT(varchar(10), CONVERT(date, d.tarih), 23) AS giris,
+                    CONVERT(varchar(10), CONVERT(date, d.tarih2), 23) AS cikis
+             FROM dolu d LEFT JOIN homes h ON h.id = d.emlak
+             WHERE d.ReservationId = :rid
+             ORDER BY CASE WHEN d.kayitid > 0 THEN 0 ELSE 1 END, d.id DESC',
+            [':rid' => $ktReservationId]
+        );
+        if (!$row) {
+            return $result;
+        }
+
+        $result['doluId'] = (int) $row['id'];
+        $result['evid'] = (int) $row['emlak'];
+        $result['villaAdi'] = $this->text($row['baslik'] ?? '');
+        $result['girisTarihi'] = (string) $row['giris'];
+        $result['cikisTarihi'] = (string) $row['cikis'];
+        $result['musteri'] = $this->text($row['musteri'] ?? '');
+        $kayitid = $row['kayitid'] !== null ? (int) $row['kayitid'] : 0;
+
+        if ($kayitid > 0) {
+            $result['durum'] = 'mevcut';
+            $result['kayitid'] = $kayitid;
+            $result['mesaj'] = 'Bu rezervasyon panelde zaten var (#' . $kayitid . ').';
+        } elseif ((int) $row['durum'] !== 3) {
+            $result['durum'] = 'onaysiz';
+            $result['mesaj'] = 'Bu rezervasyon Kiralama Takvimi\'nde onaylı değil; sadece onaylı rezervasyonlar panele işlenebilir.';
+        } else {
+            $result['durum'] = 'uygun';
+            $result['mesaj'] = '';
+        }
+
+        return $result;
     }
 
     /**
