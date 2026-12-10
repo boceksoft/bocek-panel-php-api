@@ -81,8 +81,61 @@ final class MailSiteController extends Controller
                 'sozlesmeIcerik' => str_replace('&nbsp;', ' ', $g('sozlesmeIcerik' . $suffix) !== '' ? $g('sozlesmeIcerik' . $suffix) : $g('sozlesmeIcerik')),
                 // Belgelerdeki imza (reservation_mail.signature_url; reservationdetail ile aynı kural).
                 'imza' => $signature,
+                // Belge sayfaları (reservationdetail mailBilgileri.site ile aynı kural).
+                'iptalSartlari' => $this->pageContent($pdo, $suffix, $this->pageId('reservation_cancellation_page_id', $siteId, $suffix)),
+                'kiralamaSozlesmesi' => $this->pageContent($pdo, $suffix, $this->pageId('reservation_rental_agreement_page_id', $siteId, $suffix), [
+                    '%kiralama-sozlesmesi%',
+                    '%rental-agreement%',
+                ]),
             ],
         ]);
+    }
+
+    /** Sayfa id ayarı: sayı ya da siteye göre [1 => 24, '_s2' => 30] (ReservationdetailController::pageIdSetting ile aynı). */
+    private function pageId(string $key, int $siteId, string $suffix): int
+    {
+        $config = $this->app[$key] ?? 0;
+        if (!is_array($config)) {
+            return is_numeric($config) ? (int) $config : 0;
+        }
+        foreach ([$siteId, (string) $siteId, $suffix] as $k) {
+            if (array_key_exists($k, $config) && is_numeric($config[$k])) {
+                return (int) $config[$k];
+            }
+        }
+
+        return 0;
+    }
+
+    /**
+     * Sayfa içeriği (sayfalar{suffix}.icerik, HTML). Id yoksa url kalıplarıyla aranır. Bulunamazsa boş.
+     *
+     * @param array<int,string> $urlPatterns
+     */
+    private function pageContent(PDO $pdo, string $suffix, int $pageId, array $urlPatterns = []): string
+    {
+        try {
+            $row = false;
+            if ($pageId > 0) {
+                $stmt = $pdo->prepare("SELECT icerik FROM sayfalar{$suffix} WHERE id = :id");
+                $stmt->execute([':id' => $pageId]);
+                $row = $stmt->fetch(PDO::FETCH_ASSOC);
+            } elseif ($urlPatterns !== []) {
+                $where = [];
+                $params = [];
+                foreach (array_values($urlPatterns) as $i => $pattern) {
+                    $where[] = 'url LIKE :u' . $i;
+                    $params[':u' . $i] = $pattern;
+                }
+                $stmt = $pdo->prepare("SELECT TOP 1 icerik FROM sayfalar{$suffix} WHERE " . implode(' OR ', $where) . ' ORDER BY id');
+                $stmt->execute($params);
+                $row = $stmt->fetch(PDO::FETCH_ASSOC);
+            }
+        } catch (\PDOException $e) {
+            return '';
+        }
+
+        return is_array($row) ? trim(str_replace('&nbsp;', ' ', (string) ($row['icerik'] ?? ''))) : '';
     }
 
     /** Sitenin app/ config'indeki Cdn sabiti (sonda "/"); tanımsız ya da boşsa "" (o zaman alan adından üretilir). */

@@ -305,6 +305,10 @@ return [
     // Panel bağlantı sorgusu: (Select url from sayfalar{dbtable} where id=24) as iptalurl. 0 ya da bulunamazsa
     // genel{dbtable}.iptalUrl kolonu denenir. Siteye göre app.local.php içinde [1 => 24, 2 => 30] gibi verilebilir.
     'reservation_cancellation_page_id' => 24,
+    // Belge şablonlarındaki {{site_kiralama_sozlesmesi}} metninin sayfası (sayfalar{dbtable}.id). 0: url'si
+    // "kiralama-sozlesmesi" / "rental-agreement" olan sayfa (panel belgeler/sozlesme.asp). Kayaköy kiralama.asp: 25.
+    // {{site_iptal_sartlari}} içeriği reservation_cancellation_page_id sayfasından okunur.
+    'reservation_rental_agreement_page_id' => 0,
     // Onay e-postasındaki "Rezervasyonlarım" / "Misafir Bilgilerini Doldur" linkinin sayfası (sayfalar.id).
     'reservation_my_reservations_page_id' => 3,
 

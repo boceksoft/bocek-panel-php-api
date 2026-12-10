@@ -759,6 +759,15 @@ final class ReservationdetailController extends Controller
         ];
         // Belgelerdeki imza resmi (reservation_mail.signature_url; CDN'e göre yol ya da tam adres).
         $site['imza'] = $this->signatureUrl($mailSettings['signature_url'], $site['cdn']);
+        // Belge sayfaları (HTML, &nbsp; boşluk olur). Kayaköy paneli belgeler/iptal.asp = sayfalar 24, kiralama.asp = 25;
+        // sozlesme.asp sözleşme metnini url'si "kiralama-sozlesmesi" / "rental-agreement" olan sayfadan okur.
+        // İptal: reservation_cancellation_page_id (iptal linkiyle aynı sayfa). Kiralama: reservation_rental_agreement_page_id,
+        // 0 ise url ile aranır. Natsisa {{site_iptal_sartlari}} / {{site_kiralama_sozlesmesi}}.
+        $site['iptalSartlari'] = $this->pageContent($pdo, $suffix, $this->pageIdSetting('reservation_cancellation_page_id', $siteId, $suffix));
+        $site['kiralamaSozlesmesi'] = $this->pageContent($pdo, $suffix, $this->pageIdSetting('reservation_rental_agreement_page_id', $siteId, $suffix), [
+            '%kiralama-sozlesmesi%',
+            '%rental-agreement%',
+        ]);
 
         // Mail alt metinleri (panel: ms_fn(id) -> mailsablon.icerik{suffix}): ödeme bekliyor 6, onaylandı 3.
         // {saat} Natsisa'da opsiyon süresiyle doldurulur.
@@ -1581,6 +1590,38 @@ final class ReservationdetailController extends Controller
         $suffix = is_array($row) ? trim((string) ($row['dbtable'] ?? '')) : '';
 
         return $suffix === '' || preg_match('/^_[A-Za-z0-9]+$/', $suffix) === 1 ? $suffix : '';
+    }
+
+    /**
+     * Sayfanın içeriği (sayfalar{suffix}.icerik, HTML; &nbsp; boşluk olur). Sayfa id'si yoksa url kalıplarıyla aranır
+     * (LIKE, ilk eşleşen). Bulunamazsa ya da tablo / kolon yoksa boş.
+     *
+     * @param array<int,string> $urlPatterns
+     */
+    private function pageContent(PDO $pdo, string $suffix, int $pageId, array $urlPatterns = []): string
+    {
+        try {
+            $row = false;
+            if ($pageId > 0) {
+                $row = $this->fetchOne($pdo, "SELECT icerik FROM sayfalar{$suffix} WHERE id = :id", [':id' => $pageId]);
+            } elseif ($urlPatterns !== []) {
+                $where = [];
+                $params = [];
+                foreach (array_values($urlPatterns) as $i => $pattern) {
+                    $where[] = 'url LIKE :u' . $i;
+                    $params[':u' . $i] = $pattern;
+                }
+                $row = $this->fetchOne(
+                    $pdo,
+                    "SELECT TOP 1 icerik FROM sayfalar{$suffix} WHERE " . implode(' OR ', $where) . ' ORDER BY id',
+                    $params
+                );
+            }
+        } catch (\PDOException $e) {
+            return '';
+        }
+
+        return is_array($row) ? trim(str_replace('&nbsp;', ' ', (string) ($row['icerik'] ?? ''))) : '';
     }
 
     private function pagePath(PDO $pdo, string $suffix, int $pageId): string
