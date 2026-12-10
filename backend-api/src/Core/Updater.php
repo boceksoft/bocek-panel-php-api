@@ -21,8 +21,11 @@ final class Updater
     /** @var string backend-api kök dizini */
     private $root;
 
-    /** @var array app config (github_owner, github_repo, github_branch, github_token) */
+    /** @var array app config (github_owner, github_repo, github_branch, github_token, github_ca_bundle) */
     private $config;
+
+    /** @var string Son httpGet çağrısındaki bağlantı hatası (cURL errno + mesaj); yoksa boş. */
+    private $lastHttpError = '';
 
     public function __construct(string $backendRoot, array $config)
     {
@@ -424,7 +427,7 @@ final class Updater
 
         if ($status !== 200) {
             throw new HttpException(
-                "GitHub'dan etiket (tag) listesi alınamadı (HTTP {$status}).",
+                "GitHub'dan etiket (tag) listesi alınamadı (HTTP {$status})" . $this->httpErrorSuffix($status, $body) . ".",
                 'UPDATE_GITHUB',
                 502
             );
@@ -505,7 +508,7 @@ final class Updater
 
         if ($status !== 200) {
             throw new HttpException(
-                "GitHub'dan son commit alınamadı (HTTP {$status}).",
+                "GitHub'dan son commit alınamadı (HTTP {$status})" . $this->httpErrorSuffix($status, $body) . ".",
                 'UPDATE_GITHUB',
                 502
             );
@@ -526,7 +529,7 @@ final class Updater
 
         if ($status !== 200 || $body === '') {
             throw new HttpException(
-                "GitHub arşivi indirilemedi (HTTP {$status}).",
+                "GitHub arşivi indirilemedi (HTTP {$status})" . $this->httpErrorSuffix($status, $body) . ".",
                 'UPDATE_DOWNLOAD',
                 502
             );
@@ -934,7 +937,7 @@ final class Updater
     private function log(string $line): void
     {
         $entry = '[' . date('Y-m-d H:i:s') . '] ' . $line . "\n";
-        file_put_contents($this->root . '/.update.log', $entry, FILE_APPEND);
+        @file_put_contents($this->root . '/.update.log', $entry, FILE_APPEND);
     }
 
     private function extendExecutionTime(): void
@@ -969,6 +972,7 @@ final class Updater
     private function httpGet(string $url, array $headers, bool $binary = false): array
     {
         $this->extendExecutionTime();
+        $this->lastHttpError = '';
 
         if (function_exists('curl_init')) {
             $ch = curl_init($url);
@@ -979,14 +983,43 @@ final class Updater
             curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 20);
             curl_setopt($ch, CURLOPT_TIMEOUT, 240);
             curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+            curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
+            // api.github.com yalnızca IPv4 yayınlıyor; IPv6 çözümlemesi bozuk sunucularda takılmayı önler.
+            if (defined('CURLOPT_IPRESOLVE') && defined('CURL_IPRESOLVE_V4')) {
+                curl_setopt($ch, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+            }
+            $caBundle = $this->caBundlePath();
+            if ($caBundle !== null) {
+                curl_setopt($ch, CURLOPT_CAINFO, $caBundle);
+            }
+
             $body = curl_exec($ch);
             $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            $errno = curl_errno($ch);
+            $error = curl_error($ch);
             curl_close($ch);
+
+            if ($body === false || $errno !== 0) {
+                $this->lastHttpError = 'cURL #' . $errno . ': ' . ($error !== '' ? $error : 'bilinmeyen hata');
+                if ($errno === 60 || $errno === 77) {
+                    $this->lastHttpError .= ' — PHP sertifika (CA) paketini bulamıyor: php.ini\'de curl.cainfo ve openssl.cafile'
+                        . ' bir cacert.pem dosyasını göstermeli ya da config/app.local.php\'ye \'github_ca_bundle\' => \'C:/.../cacert.pem\' eklenmeli.'
+                        . ' (Şu an kullanılan: ' . ($caBundle ?? 'php.ini varsayılanı') . ')';
+                }
+                $this->log('httpGet HATA ' . $this->redactUrl($url) . ' -> HTTP ' . $status . ', ' . $this->lastHttpError);
+            } elseif ($status !== 200) {
+                $this->log('httpGet ' . $this->redactUrl($url) . ' -> HTTP ' . $status . ' ' . substr((string) $body, 0, 300));
+            }
 
             return [$status, $body === false ? '' : $body];
         }
 
         // curl yoksa: stream context ile dene (basit tek yönlendirme takibi).
+        $ssl = ['verify_peer' => true, 'verify_peer_name' => true];
+        $caBundle = $this->caBundlePath();
+        if ($caBundle !== null) {
+            $ssl['cafile'] = $caBundle;
+        }
         $context = stream_context_create([
             'http' => [
                 'method'        => 'GET',
@@ -994,15 +1027,98 @@ final class Updater
                 'timeout'       => 240,
                 'follow_location' => 1,
                 'max_redirects' => 5,
+                'ignore_errors' => true,
             ],
+            'ssl' => $ssl,
         ]);
 
+        error_clear_last();
         $body = @file_get_contents($url, false, $context);
         $status = 0;
-        if (isset($http_response_header[0]) && preg_match('#\s(\d{3})\s#', $http_response_header[0], $m)) {
-            $status = (int) $m[1];
+        if (isset($http_response_header) && is_array($http_response_header)) {
+            // Yönlendirme varsa son durum satırını al.
+            foreach ($http_response_header as $line) {
+                if (preg_match('#^HTTP/\S+\s+(\d{3})#', $line, $m)) {
+                    $status = (int) $m[1];
+                }
+            }
+        }
+
+        if ($body === false) {
+            $lastError = error_get_last();
+            $this->lastHttpError = 'file_get_contents (cURL eklentisi yok): ' . ($lastError['message'] ?? 'bilinmeyen hata');
+            $this->log('httpGet HATA ' . $this->redactUrl($url) . ' -> HTTP ' . $status . ', ' . $this->lastHttpError);
+        } elseif ($status !== 200) {
+            $this->log('httpGet ' . $this->redactUrl($url) . ' -> HTTP ' . $status . ' ' . substr((string) $body, 0, 300));
         }
 
         return [$status, $body === false ? '' : $body];
+    }
+
+    /**
+     * Kullanılacak CA paketi: önce config 'github_ca_bundle', php.ini'de curl.cainfo/openssl.cafile
+     * tanımlı değilse bilinen yaygın konumlar. Bulunamazsa null (PHP/cURL varsayılanı kullanılır).
+     */
+    private function caBundlePath()
+    {
+        $configured = (string) ($this->config['github_ca_bundle'] ?? '');
+        if ($configured !== '') {
+            return is_readable($configured) ? $configured : null;
+        }
+
+        if ((string) ini_get('curl.cainfo') !== '' || (string) ini_get('openssl.cafile') !== '') {
+            return null;
+        }
+
+        $candidates = [
+            $this->root . '/config/cacert.pem',
+            '/etc/ssl/certs/ca-certificates.crt',
+            '/etc/pki/tls/certs/ca-bundle.crt',
+            '/etc/ssl/cert.pem',
+        ];
+        $phpDir = defined('PHP_BINARY') ? dirname((string) PHP_BINARY) : '';
+        if ($phpDir !== '') {
+            $candidates[] = $phpDir . '/extras/ssl/cacert.pem';
+            $candidates[] = $phpDir . '/cacert.pem';
+        }
+
+        foreach ($candidates as $path) {
+            if (@is_readable($path)) {
+                return $path;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Hata mesajına eklenecek ayrıntı: bağlantı hatası ya da GitHub'ın kendi mesajı.
+     */
+    private function httpErrorSuffix(int $status, string $body): string
+    {
+        if ($this->lastHttpError !== '') {
+            return ' — ' . $this->lastHttpError;
+        }
+
+        $data = json_decode($body, true);
+        if (is_array($data) && !empty($data['message'])) {
+            $hint = '';
+            if ($status === 401) {
+                $hint = ' (github_token geçersiz ya da süresi dolmuş)';
+            } elseif ($status === 404) {
+                $hint = ' (repo özel ise github_token eksik ya da repoya erişimi yok)';
+            } elseif ($status === 403) {
+                $hint = ' (rate limit ya da token yetkisi yetersiz)';
+            }
+
+            return ' — GitHub: ' . (string) $data['message'] . $hint;
+        }
+
+        return '';
+    }
+
+    private function redactUrl(string $url): string
+    {
+        return (string) preg_replace('#\?.*$#', '', $url);
     }
 }
