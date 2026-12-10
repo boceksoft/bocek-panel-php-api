@@ -14,8 +14,14 @@ final class Uploads
 {
     private const MAX_BYTES = 10 * 1024 * 1024;
 
-    /** config uploads_dir (app.local.php): doluysa klasor otomatik aranmaz, dogrudan bu kullanilir. */
-    private static string $configuredDir = '';
+    /**
+     * config uploads_dir (app.local.php): doluysa ve gecerli bir klasorse dogrudan bu kullanilir; bos ya da
+     * gecersizse otomatik bulmaya (resizer "base", sonra httpdocs/uploads) donulur.
+     * Not: PHP 7.3 hedefi nedeniyle typed property kullanilmaz.
+     *
+     * @var string
+     */
+    private static $configuredDir = '';
 
     public static function configure(array $app): void
     {
@@ -29,16 +35,13 @@ final class Uploads
     public static function dir(): string
     {
         if (self::$configuredDir !== '') {
-            if (!is_dir(self::$configuredDir)) {
-                throw new HttpException(
-                    'Uploads klasoru bulunamadi: ' . self::$configuredDir . ' (config/app.local.php uploads_dir ayarini kontrol edin).',
-                    'UPLOADS_DIR_INVALID',
-                    500
-                );
-            }
-            $real = realpath(self::$configuredDir);
+            if (@is_dir(self::$configuredDir)) {
+                $real = realpath(self::$configuredDir);
 
-            return $real !== false ? $real : self::$configuredDir;
+                return $real !== false ? $real : self::$configuredDir;
+            }
+            // Ayar gecersizse istek dusurulmez: loglanir ve otomatik bulmaya donulur.
+            error_log('[Uploads] config uploads_dir gecersiz, otomatik klasore donuluyor: ' . self::$configuredDir);
         }
 
         $rootDir = dirname(__DIR__, 4);
