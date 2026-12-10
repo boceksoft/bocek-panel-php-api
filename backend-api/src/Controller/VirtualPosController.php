@@ -11,6 +11,7 @@ use PDO;
  * Rezervasyon detayındaki "POS" seçimi için seçenekler ve rezervasyonun seçili POS'u. Sadece okuma.
  *   GET /backend-api/virtual-pos?id=99187
  *   GET /backend-api/virtual-pos?site=1        -> yeni rezervasyon (id yok): seçenekler + sitenin varsayılan POS'u
+ *   GET /backend-api/virtual-pos?site=1&homeId=12 -> villa bazlı ödeme ayarı varsa villanın POS / taksit varsayılanı
  *
  * Yapı rezervasyona göre seçilir (panel siparis_detaylari.asp "Kiralama Ödeme Bilgileri"):
  *   - kayitlar.isNewSite = 1 (React site) -> config reservation_pos.new_site (varsayılan Finance.VirtualPos)
@@ -24,6 +25,7 @@ final class VirtualPosController extends Controller
      * @Get
      * @query id int Rezervasyon kimliği (yoksa yeni rezervasyon için seçenekler döner)
      * @query site int Yeni rezervasyonun sitesi (id yokken; varsayılan 1)
+     * @query homeId int Yeni rezervasyonun villası (id yokken; isteğe bağlı): villa bazlı ödeme ayarı varsayılanı ezer
      */
     public function index(): void
     {
@@ -148,7 +150,18 @@ final class VirtualPosController extends Controller
 
         $settings = $this->settings();
         $config = $settings['legacy'];
-        $defaultId = $this->defaultVirtualPos($pdo, $siteId);
+        // Villa seçiliyse villa bazlı ödeme ayarı (Normal mod) sitenin varsayılanını ezer (reservations-create ile aynı kural).
+        $homePayment = \App\Support\HomePaymentSettings::overrides($pdo, max(0, (int) $this->request->query('homeId', 0)));
+        $defaultId = $homePayment['virtualPosId'] ?? $this->defaultVirtualPos($pdo, $siteId);
+        $installment = $this->installmentDefaults($pdo);
+        if ($installment !== null) {
+            if ($homePayment['installment'] !== null) {
+                $installment['izin'] = $homePayment['installment'];
+            }
+            if ($homePayment['installmentVirtualPosId'] !== null) {
+                $installment['posId'] = $homePayment['installmentVirtualPosId'];
+            }
+        }
 
         $options = $this->filterHidden(
             $this->options($pdo, $config),
@@ -165,7 +178,7 @@ final class VirtualPosController extends Controller
             'seciliId' => $defaultId,
             'secenekler' => $options,
             'iyzico' => null,
-            'taksit' => $this->installmentDefaults($pdo),
+            'taksit' => $installment,
         ]);
     }
 

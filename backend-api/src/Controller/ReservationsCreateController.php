@@ -329,17 +329,28 @@ final class ReservationsCreateController extends Controller
         if ($method > 0) {
             $put('odeme', $method, 'Ödeme şekli');
         }
-        $defaultPos = $this->defaultVirtualPos($pdo, $suffix);
+        // Villa bazlı ödeme ayarı (ilan düzenle > Ödeme Ayarları, Normal mod) önce; villada boş alan sitenin genel ayarından.
+        $homePayment = \App\Support\HomePaymentSettings::overrides($pdo, $homeId);
+        $defaultPos = $homePayment['virtualPosId'] ?? $this->defaultVirtualPos($pdo, $suffix);
         if ($defaultPos !== null) {
             $put('VirtualPosId', $defaultPos);
         }
-        // Taksit izni ve taksitli POS (genel; Tanımlamalar > Ödeme Ayarları). Ayar boşsa yazılmaz.
+        // Taksit izni ve taksitli POS (villa, yoksa genel; Tanımlamalar > Ödeme Ayarları). Ayar boşsa yazılmaz.
         $installment = $this->defaultInstallmentSettings($pdo, $suffix);
+        if ($homePayment['installment'] !== null) {
+            $installment['taksit'] = $homePayment['installment'] ? 1 : 0;
+        }
+        if ($homePayment['installmentVirtualPosId'] !== null) {
+            $installment['pos'] = $homePayment['installmentVirtualPosId'];
+        }
         if ($installment['taksit'] !== null) {
             $put('taksit', $installment['taksit']);
         }
         if ($installment['pos'] !== null) {
             $put('InstallmentVirtualPosId', $installment['pos']);
+        }
+        if ($homePayment['maxInstallmentCount'] !== null) {
+            $put('MaxInstallmentCount', $homePayment['maxInstallmentCount']);
         }
 
         // Tutarlar: panel biçiminde sıfır; fiyat hemen ardından reservation-update ile yazılır.
