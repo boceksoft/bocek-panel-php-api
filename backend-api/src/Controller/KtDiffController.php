@@ -85,7 +85,17 @@ final class KtDiffController extends Controller
                 $item['customerName'] = $this->text($payload, 'musteri');
                 $item['siteReservationId'] = $kayitId > 0 ? $kayitId : null;
                 $item['isExternal'] = (bool) ($this->value($payload, 'IsExternal') ?? false);
+                $item['conflicts'] = [];
                 $toCalendar[] = $item;
+            }
+        }
+
+        // Sitede var / KT'de yok satırlarından, sitedeki KT'den gelmiş (ReservationId'li) bir kayıtla çakışanlar:
+        // çoğunlukla KT kaydı aktarıldıktan sonra silinmemiş eski kapatmalar. KT'ye aktarılmaz, sitede silinmeleri gerekir.
+        $conflicts = $this->conflicts($pdo);
+        foreach ($toCalendar as $i => $item) {
+            if ($item['doluId'] !== null && isset($conflicts[$item['doluId']])) {
+                $toCalendar[$i]['conflicts'] = $conflicts[$item['doluId']];
             }
         }
 
@@ -236,6 +246,46 @@ final class KtDiffController extends Controller
             'startedOn' => $job['StartedOn'] !== null ? (string) $job['StartedOn'] : null,
             'finishedOn' => $job['FinishedOn'] !== null ? (string) $job['FinishedOn'] : null,
         ];
+    }
+
+    /**
+     * Fark listesindeki (Direction 2) her dolu kaydı için, aynı villada tarihleri çakışan ve KT'ye bağlı
+     * (ReservationId dolu) site kayıtları. Kendisi de fark listesinde olan kayıtlar sayılmaz.
+     *
+     * @return array<int,list<array<string,mixed>>> DoluId => çakışan kayıtlar
+     */
+    private function conflicts(PDO $pdo): array
+    {
+        try {
+            $rows = $pdo->query(
+                "SELECT d.DoluId, o.id AS OtherId, CONVERT(varchar(10), o.tarih, 23) AS CheckIn,
+                        CONVERT(varchar(10), o.tarih2, 23) AS CheckOut, o.ReservationId, o.musteri
+                 FROM KiralamaTakvimi.ReservationDiff d
+                 INNER JOIN dolu o ON o.emlak = d.HomesId AND o.Durum = 3 AND o.id <> d.DoluId
+                     AND o.ReservationId IS NOT NULL AND o.ReservationId > 0
+                     AND o.tarih < d.CheckOutDate AND o.tarih2 > d.CheckInDate
+                 WHERE d.Direction = 2 AND d.DoluId IS NOT NULL AND d.CheckOutDate >= CONVERT(date, GETDATE())
+                   AND NOT EXISTS (SELECT 1 FROM KiralamaTakvimi.ReservationDiff x WHERE x.Direction = 2 AND x.DoluId = o.id)
+                 ORDER BY d.DoluId, o.tarih"
+            )->fetchAll(PDO::FETCH_ASSOC);
+        } catch (\Throwable $e) {
+            // dolu.ReservationId kolonu olmayan eski sitelerde işaret gösterilmez; liste yine döner.
+            return [];
+        }
+
+        $out = [];
+        foreach ($rows as $row) {
+            $musteri = trim(html_entity_decode((string) ($row['musteri'] ?? ''), ENT_QUOTES, 'UTF-8'));
+            $out[(int) $row['DoluId']][] = [
+                'doluId' => (int) $row['OtherId'],
+                'checkIn' => (string) $row['CheckIn'],
+                'checkOut' => (string) $row['CheckOut'],
+                'reservationId' => (int) $row['ReservationId'],
+                'customerName' => $musteri !== '' ? $musteri : null,
+            ];
+        }
+
+        return $out;
     }
 
     private function tablesExist(PDO $pdo): bool
