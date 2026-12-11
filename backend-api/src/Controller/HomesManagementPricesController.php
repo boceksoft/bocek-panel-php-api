@@ -2209,11 +2209,19 @@ final class HomesManagementPricesController extends Controller
     }
 
     /**
+     * Sezonlar tablosunun yazilabilir kolonlari. Computed kolonlar (bazi firmalarda tarih1_date/tarih2_date
+     * tarih1/tarih2'den hesaplanir) INSERT/UPDATE'e girmesin diye listeden cikarilir.
+     *
      * @return array<string,bool>
      */
     private function sezonlarColumns(PDO $pdo): array
     {
-        $stmt = $pdo->query("SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'sezonlar'");
+        $stmt = $pdo->query(
+            "SELECT COLUMN_NAME
+             FROM INFORMATION_SCHEMA.COLUMNS
+             WHERE TABLE_NAME = 'sezonlar'
+               AND ISNULL(COLUMNPROPERTY(OBJECT_ID(QUOTENAME(TABLE_SCHEMA) + '.' + QUOTENAME(TABLE_NAME)), COLUMN_NAME, 'IsComputed'), 0) = 0"
+        );
         $columns = [];
         foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $column) {
             $columns[strtolower((string) $column)] = true;
