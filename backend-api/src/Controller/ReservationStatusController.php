@@ -165,6 +165,13 @@ final class ReservationStatusController extends Controller
      */
     public function update(): void
     {
+        // Kiralama Takvimi (panel API) istekleri 60 sn'ye kadar sürebilir (CURLOPT_TIMEOUT). Windows/IIS'te
+        // max_execution_time duvar saatini sayar; varsayılan 30 sn'de PHP "Maximum execution time" ile HTML
+        // hata basıp ölüyor, Natsisa da JSON bekleyip "Unexpected character '<'" alıyordu (ör. Sil / Onay Bekliyor).
+        if (function_exists('set_time_limit')) {
+            @set_time_limit(150);
+        }
+
         $id = (int) $this->request->input('id', 0);
         if ($id <= 0) {
             throw new HttpException('Lütfen geçerli bir rezervasyon ID gönderin.', 'VALIDATION', 422);
