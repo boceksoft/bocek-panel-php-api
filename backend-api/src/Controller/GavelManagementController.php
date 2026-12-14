@@ -39,8 +39,6 @@ final class GavelManagementController extends Controller
     private const SETTING_DATE_COLUMN = 'gavelExplodeDate';
     private const SETTING_MESSAGE_COLUMN = 'stopSellMessage';
 
-    private const EXCEL_MAX_HOMES = 5000;
-
     private const NOT_FOUND_STATUS = 'Kayıt bulunamadı';
     private const DB_FALLBACK_MESSAGE = 'Bakanlık sitesinde kayıt bulunamadı, veritabanından sonuçlar getirildi.';
 
@@ -185,7 +183,7 @@ final class GavelManagementController extends Controller
      * (excell2.asp). Eski sayfa istemciden ham SQL aliyordu; burada yalnizca villa id'leri alinir.
      *
      * @Post("excel")
-     * @body homeIds array required Listeye girecek villa id'leri (en fazla 5000)
+     * @body homeIds array required Listeye girecek villa id'leri
      */
     public function excel(): void
     {
@@ -224,9 +222,6 @@ final class GavelManagementController extends Controller
         $raw = $this->request->input('homeIds');
         if (!is_array($raw) || $raw === []) {
             throw new HttpException('En az bir villa secilmelidir.', 'VALIDATION', 422);
-        }
-        if (count($raw) > self::EXCEL_MAX_HOMES) {
-            throw new HttpException('Tek seferde en fazla ' . self::EXCEL_MAX_HOMES . ' villa gonderilebilir.', 'VALIDATION', 422);
         }
 
         $ids = [];
