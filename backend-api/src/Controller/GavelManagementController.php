@@ -12,6 +12,7 @@ use PDO;
  * Belge numarasi (7464) yonetimi. Eski panel: gavel-yonetimi.asp
  *   GET  /gavel-management          ozet sayilar + kayitli belge numaralari
  *   GET  /gavel-management/export   belge sorgu servisine (BulkSaveData) gonderilecek ilan verileri
+ *   POST /gavel-management/excel    secilen ilanlarin 7464 listesi .xls (eski: emlak_yonetimi.asp > excell2.asp)
  *   POST /gavel-management          Bulkcheckv2 sonuclarini kanun7464'e yazar (eski: ?islem=kaydet)
  *   GET  /gavel-management/settings  Gavel secenekleri (eski: genel_ayarlar.asp > Gavel sekmesi)
  *   POST /gavel-management/settings  Gavel seceneklerini kaydeder (yalnizca bu kolonlar)
@@ -37,6 +38,8 @@ final class GavelManagementController extends Controller
     private const SETTINGS_TABLE = 'genel';
     private const SETTING_DATE_COLUMN = 'gavelExplodeDate';
     private const SETTING_MESSAGE_COLUMN = 'stopSellMessage';
+
+    private const EXCEL_MAX_HOMES = 5000;
 
     private const NOT_FOUND_STATUS = 'Kayıt bulunamadı';
     private const DB_FALLBACK_MESSAGE = 'Bakanlık sitesinde kayıt bulunamadı, veritabanından sonuçlar getirildi.';
@@ -175,6 +178,167 @@ final class GavelManagementController extends Controller
         }
 
         $this->response->success(['items' => $items]);
+    }
+
+    /**
+     * Secilen ilanlarin 7464 listesini Excel (.xls) olarak indirir. Eski panel: emlak_yonetimi.asp > "7464 Excell"
+     * (excell2.asp). Eski sayfa istemciden ham SQL aliyordu; burada yalnizca villa id'leri alinir.
+     *
+     * @Post("excel")
+     * @body homeIds array required Listeye girecek villa id'leri (en fazla 5000)
+     */
+    public function excel(): void
+    {
+        $homeIds = $this->excelHomeIds();
+        $pdo = $this->db->pdo();
+        $this->assertTable($pdo);
+
+        // Id'ler validId ile int'e cevrildi; dogrudan yazmak guvenli ve SQL Server'in 2100 parametre sinirina takilmaz.
+        $rows = $pdo->query(
+            'SELECT h.id, h.baslik, h.url,
+                    es.vkTuru, es.vkUnvan, es.ad, es.soyad,
+                    kanun.gavelBelgeSahip, kanun.gavelAdres, kanun.gavelBelgeNo
+             FROM homes h
+             LEFT JOIN kullanici es ON es.id = h.evsahibi
+             LEFT JOIN kanun7464 kanun ON kanun.homeId = h.id
+             WHERE h.id IN (' . implode(',', $homeIds) . ')
+             ORDER BY h.id ASC'
+        )->fetchAll(PDO::FETCH_ASSOC);
+
+        $settings = $this->excelSettings($pdo);
+        $html = $this->excelHtml($rows, $settings);
+
+        if (!headers_sent()) {
+            header('Content-Type: application/vnd.ms-excel; charset=utf-8');
+            header('Content-Disposition: attachment; filename="' . date('Y-m-d') . '_emlak_listesi.xls"');
+        }
+
+        echo "\xEF\xBB\xBF"; // UTF-8 BOM
+        echo $html;
+        exit;
+    }
+
+    /** @return array<int,int> tekrarsiz villa id'leri */
+    private function excelHomeIds(): array
+    {
+        $raw = $this->request->input('homeIds');
+        if (!is_array($raw) || $raw === []) {
+            throw new HttpException('En az bir villa secilmelidir.', 'VALIDATION', 422);
+        }
+        if (count($raw) > self::EXCEL_MAX_HOMES) {
+            throw new HttpException('Tek seferde en fazla ' . self::EXCEL_MAX_HOMES . ' villa gonderilebilir.', 'VALIDATION', 422);
+        }
+
+        $ids = [];
+        foreach ($raw as $value) {
+            $ids[] = $this->validId($value);
+        }
+
+        return array_values(array_unique($ids));
+    }
+
+    /**
+     * Excel basligi icin genel (site 1) ayarlari. Eski panel: ayarlar("unvan"), ("faturaVkn"), ("siteadi"),
+     * ("domain"), ("tursabAcentaAdi"), ("gavelOwnerOption"). Kolonu olmayan panelde deger bos kalir.
+     *
+     * @return array<string,string>
+     */
+    private function excelSettings(PDO $pdo): array
+    {
+        $row = $pdo->query('SELECT TOP 1 * FROM dbo.genel WHERE id = 1')->fetch(PDO::FETCH_ASSOC) ?: [];
+        $get = function (string $key) use ($row): string {
+            return trim((string) ($row[$key] ?? ''));
+        };
+
+        $domain = $get('domain');
+        if ($domain === '' && defined('Domain')) {
+            $domain = trim((string) constant('Domain'));
+        }
+
+        return [
+            'unvan' => $get('unvan') !== '' ? $get('unvan') : $get('faturaTitle'),
+            'vkn' => $get('faturaVkn'),
+            'siteName' => $get('siteadi'),
+            // Eski panel: replace(ayarlar("domain"),"web","www")
+            'domain' => rtrim(str_replace('web', 'www', $domain), '/'),
+            'agency' => $get('tursabAcentaAdi'),
+            'ownerOption' => $get('gavelOwnerOption'),
+        ];
+    }
+
+    /**
+     * excell2.asp ile ayni tablo: 5 baslik satiri + 9 kolon.
+     *
+     * @param array<int,array<string,mixed>> $rows
+     * @param array<string,string> $settings
+     */
+    private function excelHtml(array $rows, array $settings): string
+    {
+        $e = function ($value): string {
+            return htmlspecialchars(trim((string) $value), ENT_QUOTES, 'UTF-8');
+        };
+
+        // Ilan tarih araligi: icinde bulunulan ayin ilk ve son gunu
+        $period = date('01/m/Y') . ' / ' . date('t/m/Y');
+
+        $html = '<html><head><meta charset="utf-8"><style>'
+            . 'body{font-family:arial}table{width:100%}table tr td{font-size:12px}'
+            . 'table thead td{background:#ccc;font-weight:bold}.text{mso-number-format:"\@"}'
+            . '</style></head><body><table cellspacing="1" cellpadding="1" border="1"><thead>';
+
+        $header = [
+            'Firma Adı' => $settings['unvan'],
+            'Firma VKN' => $settings['vkn'],
+            'Site Adı' => $settings['siteName'],
+            'Domain' => $settings['domain'],
+            'Rapor Dönemi' => date('d.m.Y H:i:s'),
+        ];
+        foreach ($header as $label => $value) {
+            $html .= '<tr><td colspan="2">' . $e($label) . '</td><td colspan="7" class="text">' . $e($value) . '</td></tr>';
+        }
+
+        $html .= '<tr><td>Sira No</td><td>Seyehat Acentası Adı</td><td>İlan Tarih Aralığı</td><td>İlan Numarası</td>'
+            . '<td>İlan Linki</td><td>İlan Sahibi Ünvan Bilgisi</td><td>Villa Adresi</td><td>Belge Numarası</td>'
+            . '<td>İlan Ücreti</td></tr></thead><tbody>';
+
+        $index = 0;
+        foreach ($rows as $row) {
+            $index++;
+            $html .= '<tr>'
+                . '<td>' . $index . '</td>'
+                . '<td>' . $e($settings['agency']) . '</td>'
+                . '<td>' . $e($period) . '</td>'
+                . '<td>' . $e($row['baslik'] ?? '') . '</td>'
+                . '<td>' . $e($settings['domain'] . '/' . (string) ($row['url'] ?? '')) . '</td>'
+                . '<td>' . $e($this->excelOwner($row, $settings['ownerOption'])) . '</td>'
+                . '<td>' . $e($row['gavelAdres'] ?? '') . '</td>'
+                . '<td class="text">' . $e($row['gavelBelgeNo'] ?? '') . '</td>'
+                . '<td>0 TL</td>'
+                . '</tr>';
+        }
+
+        return $html . '</tbody></table></body></html>';
+    }
+
+    /**
+     * Ilan sahibi unvani. gavelOwnerOption = 1 ise kanun7464.gavelBelgeSahip; degilse ev sahibi
+     * tuzel kisiyse (vkTuru = 2) vkUnvan, degilse ad soyad.
+     *
+     * @param array<string,mixed> $row
+     */
+    private function excelOwner(array $row, string $ownerOption): string
+    {
+        if ($ownerOption === '1') {
+            return (string) ($row['gavelBelgeSahip'] ?? '');
+        }
+        if ((int) ($row['vkTuru'] ?? 1) === 2) {
+            return (string) ($row['vkUnvan'] ?? '');
+        }
+        if ($row['ad'] === null || $row['soyad'] === null) {
+            return ''; // Eski panel: isnull(k.ad + ' ' + k.soyad, '')
+        }
+
+        return $row['ad'] . ' ' . $row['soyad'];
     }
 
     /**
