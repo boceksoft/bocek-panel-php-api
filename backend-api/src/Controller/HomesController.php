@@ -291,9 +291,14 @@ final class HomesController extends Controller
         }
 
         // Katalog detayli filtre "Belge Durumu" (FiltersController gavel_rules): belge no dolu ve belge pasif degil = belgeli.
-        //   1: sureli belgeli, 2: suresiz belgeli, 3: belgesiz (belge no yok / belge pasif), 0 veya bos: filtre yok.
+        //   1: sureli belgeli, 2: suresiz belgeli, 3: belgesiz (belge no yok / belge pasif),
+        //   4: satisa kapali sureli, 5: satisa kapali suresiz (belge pasif, kanun.gavel = 1; eski panel
+        //   gavelkurali=2 + belgesuresi gibi belge no sart degil). 0 veya bos: filtre yok.
         // gavelkurali'den ayri: onu gondermeyen ekranlarin varsayilani (gavelkurali=1) degismez.
-        if ($belgeDurumu === '1' || $belgeDurumu === '2' || $belgeDurumu === '3') {
+        if ($belgeDurumu === '4' || $belgeDurumu === '5') {
+            $duration = $belgeDurumu === '4' ? 2 : 1;
+            $sql .= ' AND kanun.homeId IS NOT NULL AND ISNULL(kanun.gavel, 0) = 1 AND ' . $this->gavelDurationSql('kanun') . " = {$duration}";
+        } elseif ($belgeDurumu === '1' || $belgeDurumu === '2' || $belgeDurumu === '3') {
             $hasDocument = "(kanun.homeId IS NOT NULL AND LTRIM(RTRIM(ISNULL(CONVERT(nvarchar(255), kanun.gavelBelgeNo), N''))) <> N'' AND ISNULL(kanun.gavel, 0) = 0)";
             if ($belgeDurumu === '3') {
                 $sql .= " AND NOT {$hasDocument}";
