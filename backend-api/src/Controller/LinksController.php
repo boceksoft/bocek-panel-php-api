@@ -245,14 +245,55 @@ final class LinksController extends Controller
 
         $queryString = urldecode(http_build_query($query, '', '&'));
 
+        $pageUrl = $this->absolutizeSamePageUrl($domain, trim($pageUrl));
+
         if (preg_match('#^https?://#i', $pageUrl) === 1) {
             $baseUrl = rtrim($pageUrl, '?&');
             $separator = strpos($baseUrl, '?') === false ? '?' : '&';
 
-            return $baseUrl . $separator . $queryString;
+            return $this->collapseDuplicateOrigin($baseUrl . $separator . $queryString);
         }
 
-        return $domain . '/' . ltrim($pageUrl, '/') . '?' . $queryString;
+        return $this->collapseDuplicateOrigin($domain . '/' . ltrim($pageUrl, '/') . '?' . $queryString);
+    }
+
+    /**
+     * Sayfa URL'si şemasız tam adres olarak girilmişse ("//www.site.com/arama", "www.site.com/arama",
+     * "site.com/arama") başına https:// koyar; böylece domain'in önüne ikinci kez eklenmez.
+     */
+    private function absolutizeSamePageUrl(string $domain, string $pageUrl): string
+    {
+        if ($pageUrl === '' || preg_match('#^https?:/#i', $pageUrl) === 1) {
+            return $pageUrl;
+        }
+
+        if (strpos($pageUrl, '//') === 0) {
+            return 'https:' . $pageUrl;
+        }
+
+        $host = (string) parse_url($domain, PHP_URL_HOST);
+        $bareHost = preg_replace('#^www\.#i', '', $host);
+        if ($bareHost !== '' && preg_match('#^(www\.)?' . preg_quote($bareHost, '#') . '(?=[/?\#]|$)#i', ltrim($pageUrl, '/')) === 1) {
+            return 'https://' . ltrim($pageUrl, '/');
+        }
+
+        return $pageUrl;
+    }
+
+    /**
+     * "https://www.site.com/https://www.site.com/arama?..." gibi başına origin iki kez eklenmiş
+     * adresleri içteki (asıl) adrese indirger. Tek eğik çizgili "https:/" varyantını da düzeltir.
+     */
+    private function collapseDuplicateOrigin(string $url): string
+    {
+        for ($i = 0; $i < 5; $i++) {
+            if (preg_match('#^https?://[^/?\#]+/+(https?:/+[^/?\#].*)$#i', $url, $m) !== 1) {
+                break;
+            }
+            $url = (string) preg_replace('#^(https?):/+#i', '$1://', $m[1]);
+        }
+
+        return $url;
     }
 
     private function siteId(): int
