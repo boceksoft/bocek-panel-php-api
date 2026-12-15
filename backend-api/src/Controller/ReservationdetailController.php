@@ -739,7 +739,7 @@ final class ReservationdetailController extends Controller
             'id' => $siteId,
             'adi' => $siteName,
             'domain' => str_replace('web.', 'www.', $domain),
-            'cdn' => $this->cdnFromDomain($domain),
+            'cdn' => $this->siteCdnConstant() ?: $this->cdnFromDomain($domain),
             'telefon' => $g('telefon'),
             'gsm' => $g('gsm'),
             // Rezervasyon hattı (genel.rez_tel; garantivillam sözleşmesi "Tel. : telefon - rez_tel").
@@ -759,6 +759,15 @@ final class ReservationdetailController extends Controller
         ];
         // Belgelerdeki imza resmi (reservation_mail.signature_url; CDN'e göre yol ya da tam adres).
         $site['imza'] = $this->signatureUrl($mailSettings['signature_url'], $site['cdn']);
+        // Belge sayfaları (HTML, &nbsp; boşluk olur). Kayaköy paneli belgeler/iptal.asp = sayfalar 24, kiralama.asp = 25;
+        // sozlesme.asp sözleşme metnini url'si "kiralama-sozlesmesi" / "rental-agreement" olan sayfadan okur.
+        // İptal: reservation_cancellation_page_id (iptal linkiyle aynı sayfa). Kiralama: reservation_rental_agreement_page_id,
+        // 0 ise url ile aranır. Natsisa {{site_iptal_sartlari}} / {{site_kiralama_sozlesmesi}}.
+        $site['iptalSartlari'] = $this->pageContent($pdo, $suffix, $this->pageIdSetting('reservation_cancellation_page_id', $siteId, $suffix));
+        $site['kiralamaSozlesmesi'] = $this->pageContent($pdo, $suffix, $this->pageIdSetting('reservation_rental_agreement_page_id', $siteId, $suffix), [
+            '%kiralama-sozlesmesi%',
+            '%rental-agreement%',
+        ]);
 
         // Mail alt metinleri (panel: ms_fn(id) -> mailsablon.icerik{suffix}): ödeme bekliyor 6, onaylandı 3.
         // {saat} Natsisa'da opsiyon süresiyle doldurulur.
@@ -1217,6 +1226,20 @@ final class ReservationdetailController extends Controller
         return $html;
     }
 
+    /** Sitenin app/ config'indeki Cdn sabiti (sonda "/"); tanımsız ya da boşsa "" (o zaman alan adından üretilir). */
+    private function siteCdnConstant(): string
+    {
+        $url = defined('Cdn') ? trim((string) constant('Cdn')) : '';
+        if ($url === '') {
+            return '';
+        }
+        if (preg_match('#^https?://#i', $url) !== 1) {
+            $url = 'https://' . ltrim($url, '/');
+        }
+
+        return rtrim($url, '/') . '/';
+    }
+
     /** "https://web.site.com" / "https://www.site.com" / "https://site.com" -> "https://cdn.site.com/". */
     private function cdnFromDomain(string $domain): string
     {
@@ -1567,6 +1590,38 @@ final class ReservationdetailController extends Controller
         $suffix = is_array($row) ? trim((string) ($row['dbtable'] ?? '')) : '';
 
         return $suffix === '' || preg_match('/^_[A-Za-z0-9]+$/', $suffix) === 1 ? $suffix : '';
+    }
+
+    /**
+     * Sayfanın içeriği (sayfalar{suffix}.icerik, HTML; &nbsp; boşluk olur). Sayfa id'si yoksa url kalıplarıyla aranır
+     * (LIKE, ilk eşleşen). Bulunamazsa ya da tablo / kolon yoksa boş.
+     *
+     * @param array<int,string> $urlPatterns
+     */
+    private function pageContent(PDO $pdo, string $suffix, int $pageId, array $urlPatterns = []): string
+    {
+        try {
+            $row = false;
+            if ($pageId > 0) {
+                $row = $this->fetchOne($pdo, "SELECT icerik FROM sayfalar{$suffix} WHERE id = :id", [':id' => $pageId]);
+            } elseif ($urlPatterns !== []) {
+                $where = [];
+                $params = [];
+                foreach (array_values($urlPatterns) as $i => $pattern) {
+                    $where[] = 'url LIKE :u' . $i;
+                    $params[':u' . $i] = $pattern;
+                }
+                $row = $this->fetchOne(
+                    $pdo,
+                    "SELECT TOP 1 icerik FROM sayfalar{$suffix} WHERE " . implode(' OR ', $where) . ' ORDER BY id',
+                    $params
+                );
+            }
+        } catch (\PDOException $e) {
+            return '';
+        }
+
+        return is_array($row) ? trim(str_replace('&nbsp;', ' ', (string) ($row['icerik'] ?? ''))) : '';
     }
 
     private function pagePath(PDO $pdo, string $suffix, int $pageId): string
@@ -1949,6 +2004,14 @@ final class ReservationdetailController extends Controller
                 $select[] = '[' . $columns[strtolower($column)] . '] AS [' . $column . ']';
             }
         }
+        // Site fatura formu adresi Reservation.InvoiceData.adress kolonuna yazar (PassengerInformation.php); mesaj boş kalır.
+        // Kolon her sitede yok, bu yüzden INVOICE_COLUMNS'a (eksik kolon uyarısı) eklenmedi.
+        foreach (['adress', 'adres'] as $addressColumn) {
+            if (isset($columns[$addressColumn])) {
+                $select[] = '[' . $columns[$addressColumn] . '] AS [adres]';
+                break;
+            }
+        }
         $orderBy = isset($columns['id']) ? ' ORDER BY [' . $columns['id'] . '] DESC' : '';
 
         $row = $this->fetchOne(
@@ -1962,6 +2025,9 @@ final class ReservationdetailController extends Controller
             return null;
         }
 
+        $message = trim((string) ($this->firstValueFrom([$row], ['mesaj']) ?? ''));
+        $address = trim((string) ($this->firstValueFrom([$row], ['adres']) ?? ''));
+
         return [
             'id' => $this->intValue($this->firstValueFrom([$row], ['id'])),
             'faturaTipi' => $this->intValue($this->firstValueFrom([$row], ['faturatipi'])) ?: 1,
@@ -1970,7 +2036,8 @@ final class ReservationdetailController extends Controller
             'email' => (string) ($this->firstValueFrom([$row], ['email']) ?? ''),
             'telefon' => (string) ($this->firstValueFrom([$row], ['telefon']) ?? ''),
             'vergiDairesi' => (string) ($this->firstValueFrom([$row], ['vergidairesi']) ?? ''),
-            'mesaj' => (string) ($this->firstValueFrom([$row], ['mesaj']) ?? ''),
+            'mesaj' => $message !== '' ? $message : $address,
+            'adres' => $address,
         ];
     }
 

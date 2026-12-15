@@ -273,6 +273,7 @@ final class GuestMovementsController extends Controller
         $homeIdSql = $this->guestMovementsHomeIdSql();
         $caretakerNameSql = $this->caretakerNameSql();
         $caretakerPhoneSql = $this->caretakerPhoneSql();
+        [$notifyLabelSql, $notifyNameSql, $notifyPhoneSql] = $this->notifyPersonSql($caretakerNameSql, $caretakerPhoneSql);
         [$salesChannelSelectSql, $salesChannelJoinSql] = $this->salesChannelSql();
 
         $sql = "  
@@ -314,6 +315,12 @@ LTRIM(RTRIM(CONCAT(ISNULL(es.ad, ''), ' ', ISNULL(es.soyad, '')))) AS villa_sahi
     {$caretakerNameSql} AS bakimci_adi,
 
     {$caretakerPhoneSql} AS bakimci_teli,
+
+    {$notifyLabelSql} AS bilgilendirme_kisisi,
+
+    {$notifyNameSql} AS bilgilendirme_kisisi_ismi,
+
+    {$notifyPhoneSql} AS bilgilendirme_kisisi_teli,
 
     k.musteri AS musteri_adi,
 
@@ -465,6 +472,31 @@ ORDER BY
         }
 
         return "REPLACE(LTRIM(RTRIM(ISNULL(CONVERT(varchar(50), h.bakimcitel), ''))), ' ', '')";
+    }
+
+    /**
+     * Villa detayindaki "Bilgilendirme Kisisi" (homes.bilgilendirme_kisisi: 0/NULL = Ev sahibi, 1 = Bakimci).
+     * Giris bilgilendirmesi gibi ev sahibi mesajlari alici olarak bilgilendirme_kisisi_teli kolonunu kullanir.
+     * Bakimci secili ama bakimci telefonu bossa ev sahibine duser. Kolon yoksa hep ev sahibi.
+     *
+     * @return array{0:string,1:string,2:string} [etiket, isim, telefon]
+     */
+    private function notifyPersonSql(string $caretakerNameSql, string $caretakerPhoneSql): array
+    {
+        $ownerNameSql = "LTRIM(RTRIM(CONCAT(ISNULL(es.ad, ''), ' ', ISNULL(es.soyad, ''))))";
+        $ownerPhoneSql = "REPLACE(ISNULL(es.tel, ''), ' ', '')";
+
+        if (!$this->columnExists('dbo.homes', 'bilgilendirme_kisisi')) {
+            return ["N'Ev sahibi'", $ownerNameSql, $ownerPhoneSql];
+        }
+
+        $useCaretakerSql = "ISNULL(h.bilgilendirme_kisisi, 0) = 1 AND NULLIF({$caretakerPhoneSql}, '') IS NOT NULL";
+
+        return [
+            "CASE WHEN {$useCaretakerSql} THEN N'Bakımcı' ELSE N'Ev sahibi' END",
+            "CASE WHEN {$useCaretakerSql} THEN {$caretakerNameSql} ELSE {$ownerNameSql} END",
+            "CASE WHEN {$useCaretakerSql} THEN {$caretakerPhoneSql} ELSE {$ownerPhoneSql} END",
+        ];
     }
 
     private function ownerNameSql(): string

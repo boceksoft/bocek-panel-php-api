@@ -138,6 +138,8 @@ final class HomesManagementDetailController extends Controller
                         'eposta' => $this->firstValueFrom($evSahibi, ['email', 'eposta', 'mail']),
                         'adres' => $this->firstValueFrom($evSahibi, ['adres', 'address']),
                     ],
+                    // Giris bilgilendirmesi gibi ev sahibi mesajlarinin alicisi: evsahibi (varsayilan) | bakimci.
+                    'bilgilendirme_kisisi' => (int) ($rs['bilgilendirme_kisisi'] ?? 0) === 1 ? 'bakimci' : 'evsahibi',
                     'whatsapp_grup_adi' => $this->firstValueFrom($rs, $this->whatsappColumnCandidates()),
                     'yetkili_firma_adi' => $this->firstValueFrom($rs, ['yetkilifirma']),
                 ],

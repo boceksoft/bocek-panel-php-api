@@ -73,8 +73,11 @@ final class FiltersController extends Controller
                     ['id' => 6, 'label' => 'Kişiye Göre (Önce En Çok)'],
                 ],
                 'gavel_rules' => [
+                    // Id'ler HomesController belgeDurumu ile eslesir; sira ekrandaki siradir.
                     ['id' => 1, 'label' => '7464 Satışa Açık Süreli Belgeli Emlaklar'],
                     ['id' => 2, 'label' => '7464 Satışa Açık Süresiz Belgeli Emlaklar'],
+                    ['id' => 4, 'label' => '7464 Satışa Kapalı Süreli Belgeli Emlaklar'],
+                    ['id' => 5, 'label' => '7464 Satışa Kapalı Süresiz Belgeli Emlaklar'],
                     ['id' => 3, 'label' => '7464 Belgesiz Emlaklar'],
                     ['id' => 0, 'label' => 'Tümü'],
                 ],

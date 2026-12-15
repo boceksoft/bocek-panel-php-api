@@ -63,7 +63,7 @@ final class HomesExtraFields
                     ['value' => '1', 'label' => 'Evet'],
                 ],
             ],
-            'kur' => ['label' => 'Kur', 'type' => 'number', 'group' => 'fiyat'],
+            'kur' => ['label' => 'Kur', 'type' => 'number', 'group' => 'fiyat', 'hint' => 'Otomatik (güncel) kur ile hesaplanması için 0 giriniz.'],
             'fiyat_notu' => ['label' => 'Fiyat Notu', 'type' => 'text', 'group' => 'fiyat', 'per_site' => true],
             'takvimNotu' => ['label' => 'Takvim Notu', 'type' => 'text', 'group' => 'fiyat', 'per_site' => true],
             'harita' => ['label' => 'Sitede haritayı kullan', 'type' => 'bool', 'group' => 'konum'],
@@ -112,6 +112,9 @@ final class HomesExtraFields
         if (!empty($app['homes_real_name_orj_ad']) || !empty($app['homes_site_name_orj_ad'])) {
             $wanted['orj_ad'] = true;
         }
+        // Kur (homes.kur) her sitede varsayilan acik: config'de secilmese de ilan ekleme / duzenleme ekraninda
+        // (Fiyatlandirma) gosterilir ve yazilir. homes'ta kolonu yoksa yine gosterilmez.
+        $wanted['kur'] = true;
         if ($wanted === []) {
             return [];
         }
@@ -229,7 +232,15 @@ final class HomesExtraFields
                 continue;
             }
 
-            $values[$key] = $raw === null ? '' : trim((string) $raw);
+            $value = $raw === null ? '' : trim((string) $raw);
+            // money/decimal kolonlar SQL Server'dan ".0000" / "34.5000" gibi gelir: "0" / "34.5" olarak gonderilir.
+            if ($field['type'] === 'number' && $value !== '' && is_numeric($value)) {
+                $value = rtrim(rtrim(number_format((float) $value, 4, '.', ''), '0'), '.');
+                if ($value === '' || $value === '-0') {
+                    $value = '0';
+                }
+            }
+            $values[$key] = $value;
         }
 
         return $values;

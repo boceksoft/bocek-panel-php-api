@@ -136,10 +136,25 @@ final class ReservationUpdateController extends Controller
         // ------------------------------------------------------------ tarihler
         $oldIn = $this->isoDate($reservation['rez_tarihi'] ?? null);
         $oldOut = $this->isoDate($reservation['gelecek_tarih'] ?? null);
+        // kayitlar tarihi ISO okunamazsa (ör. dd.MM.yyyy) dolu tarihleri yedek: tarih yanlışlıkla "değişmiş" sayılmasın.
+        if ($oldIn === '') {
+            $oldIn = $this->isoDate($dolu['tarihIso'] ?? null);
+        }
+        if ($oldOut === '') {
+            $oldOut = $this->isoDate($dolu['tarih2Iso'] ?? null);
+        }
         $newIn = array_key_exists('girisTarihi', $body) ? $this->requireDate($body['girisTarihi'], 'Giriş tarihi') : $oldIn;
         $newOut = array_key_exists('cikisTarihi', $body) ? $this->requireDate($body['cikisTarihi'], 'Çıkış tarihi') : $oldOut;
         $datesChanged = $newIn !== $oldIn || $newOut !== $oldOut;
         if ($datesChanged) {
+            // Onaylı (dolu.durum 3) rezervasyonda tarih değişmez; önce Açık Rezervasyon (6) durumuna alınmalı.
+            if ((int) ($dolu['durum'] ?? 0) === 3) {
+                throw new HttpException(
+                    'Onaylı rezervasyonun tarihleri değiştirilemez. Tarihleri değiştirmek için önce rezervasyonu Açık Rezervasyon durumuna alın.',
+                    'RESERVATION_CONFIRMED_DATES_LOCKED',
+                    409
+                );
+            }
             if ($newIn === '' || $newOut === '' || $newOut <= $newIn) {
                 throw new HttpException('Çıkış tarihi giriş tarihinden sonra olmalı.', 'VALIDATION', 422);
             }

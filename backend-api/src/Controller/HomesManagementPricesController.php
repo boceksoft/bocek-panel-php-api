@@ -228,6 +228,57 @@ final class HomesManagementPricesController extends Controller
     }
 
     /**
+     * Ek ucret tipi dovizi homes.ekstra_doviz'den okunan tiplerden mi (temizlik, hasar).
+     *
+     * @param array{id:int,code:string,name:string,home_column_base:string,is_included:int} $type
+     */
+    private function usesHomeExtraCurrency(array $type): bool
+    {
+        $key = strtolower((string) (($type['home_column_base'] ?? '') !== '' ? $type['home_column_base'] : ($type['code'] ?? '')));
+
+        return in_array($key, ['temizlik', 'hasar'], true);
+    }
+
+    /**
+     * homes.ekstra_doviz{sites.dbtable} (yoksa homes.ekstra_doviz) kolonuna secilen dovizin adini (tl, pound, dolar, euro;
+     * Finance.Currency.CurrencyName) yazar. Kolon ya da doviz bulunamazsa yazilmaz.
+     */
+    private function updateHomeExtraCurrency(PDO $pdo, int $homeId, int $currencyId): void
+    {
+        $suffix = '';
+        try {
+            $stmt = $pdo->prepare('SELECT TOP 1 dbtable FROM sites WHERE id = :id');
+            $stmt->execute([':id' => $this->siteId($this->payload())]);
+            $value = trim((string) ($stmt->fetchColumn() ?: ''));
+            if (preg_match('/^_[A-Za-z0-9]+$/', $value) === 1) {
+                $suffix = $value;
+            }
+        } catch (\Throwable $e) {
+            $suffix = '';
+        }
+        $column = 'ekstra_doviz' . $suffix;
+        if (!$this->columnExists($pdo, 'dbo', 'homes', $column)) {
+            $column = 'ekstra_doviz';
+            if ($suffix === '' || !$this->columnExists($pdo, 'dbo', 'homes', $column)) {
+                return;
+            }
+        }
+
+        try {
+            $stmt = $pdo->prepare('SELECT TOP 1 CurrencyName FROM Finance.Currency WHERE CurrencyId = :id');
+            $stmt->execute([':id' => $currencyId]);
+            $name = strtolower(trim((string) ($stmt->fetchColumn() ?: '')));
+        } catch (\Throwable $e) {
+            $name = '';
+        }
+        if ($name === '') {
+            return;
+        }
+
+        $pdo->prepare("UPDATE homes SET [{$column}] = :doviz WHERE id = :id")->execute([':doviz' => $name, ':id' => $homeId]);
+    }
+
+    /**
      * Hasar depozitosu fiyat satiri silindikten sonra: villanin kalan son hasar satiri homes.hasar'a yazilir, yoksa 0.
      */
     private function syncHomeDamageDepositFromPrices(PDO $pdo, int $homeId, int $typeId): void
@@ -1595,6 +1646,14 @@ final class HomesManagementPricesController extends Controller
                 $this->updateHomeDamageDeposit($pdo, $homeId, $value);
             }
 
+            // Temizlik / hasar ucretinin dovizi: site (api Price.php EkstraUcretlerDoviz, on yuz) bu ucretleri
+            // homes.ekstra_doviz ile okur, bos ise villanin dovizini (homes.doviz) kullanir. Eski panel (emlak_duzenle.asp /
+            // sezonlar.asp) bu alani ayrica kaydediyordu; secilen doviz buraya yazilmazsa TL girilen ucret villanin
+            // dovizinde (orn. pound) gorunur.
+            if ($rowUpdated > 0 && $currencyId > 0 && $this->usesHomeExtraCurrency($type)) {
+                $this->updateHomeExtraCurrency($pdo, $homeId, $currencyId);
+            }
+
             if (!$usesSeasonColumn && $hasLegacyTable && $rowUpdated > 0 && $legacyStartDate !== '' && $legacyEndDate !== '') {
                 $this->upsertLegacyExtraPayment($pdo, $homeId, $row, $type, $legacyStartDate, $legacyEndDate, $value, $currencyId, $priceType, $description);
                 $legacyUpdated++;
@@ -2150,11 +2209,19 @@ final class HomesManagementPricesController extends Controller
     }
 
     /**
+     * Sezonlar tablosunun yazilabilir kolonlari. Computed kolonlar (bazi firmalarda tarih1_date/tarih2_date
+     * tarih1/tarih2'den hesaplanir) INSERT/UPDATE'e girmesin diye listeden cikarilir.
+     *
      * @return array<string,bool>
      */
     private function sezonlarColumns(PDO $pdo): array
     {
-        $stmt = $pdo->query("SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'sezonlar'");
+        $stmt = $pdo->query(
+            "SELECT COLUMN_NAME
+             FROM INFORMATION_SCHEMA.COLUMNS
+             WHERE TABLE_NAME = 'sezonlar'
+               AND ISNULL(COLUMNPROPERTY(OBJECT_ID(QUOTENAME(TABLE_SCHEMA) + '.' + QUOTENAME(TABLE_NAME)), COLUMN_NAME, 'IsComputed'), 0) = 0"
+        );
         $columns = [];
         foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $column) {
             $columns[strtolower((string) $column)] = true;

@@ -40,6 +40,23 @@ final class HomesDocumentController extends Controller
             throw new HttpException('Lütfen geçerli bir emlak ID gönderin.', 'VALIDATION', 422);
         }
 
+        // Beklenmeyen hata (or. SQL kolon/tablo farki) panelde "islem tamamlanamadi" diye kaybolmasin; sebebi mesaja eklenir.
+        try {
+            $data = $this->documentData($id);
+        } catch (HttpException $e) {
+            throw $e;
+        } catch (\Throwable $e) {
+            throw new HttpException('Belge bilgileri okunamadı: ' . $e->getMessage(), 'DB_READ_FAILED', 500);
+        }
+
+        $this->response->success($data);
+    }
+
+    /**
+     * @return array<string,mixed>
+     */
+    private function documentData(int $id): array
+    {
         $pdo = $this->db->pdo();
         $this->assertKanunTable($pdo);
         $home = $this->fetchHome($pdo, $id);
@@ -67,7 +84,7 @@ final class HomesDocumentController extends Controller
 
         $hasLogTable = $this->tableExists($pdo, self::LOG_TABLE);
 
-        $this->response->success([
+        return [
             'id' => $id,
             'exists' => $row !== [],
             'home' => $home,
@@ -94,7 +111,7 @@ final class HomesDocumentController extends Controller
             'logs' => $hasLogTable ? $this->fetchLogs($pdo, $id) : [],
             'calendar_estate_id' => $this->calendarEstateId($pdo, $id),
             'save_data' => $this->saveDataBase($home),
-        ]);
+        ];
     }
 
     /**
@@ -286,13 +303,15 @@ final class HomesDocumentController extends Controller
     private function fetchHome(PDO $pdo, int $id): array
     {
         $resim = $this->columnExists($pdo, 'homes', 'resim') ? 'h.resim' : "CAST('' AS nvarchar(10))";
+        // yatak_sayisi her sitede yok (or. workspace 40084); yoksa bos doner
+        $yatakSayisi = $this->columnExists($pdo, 'homes', 'yatak_sayisi') ? 'CONVERT(nvarchar(50), h.yatak_sayisi)' : "CAST('' AS nvarchar(50))";
         $stmt = $pdo->prepare(
             "SELECT TOP 1
                 h.id,
                 ISNULL(h.baslik, '') AS baslik,
                 ISNULL(h.url, '') AS url,
                 ISNULL({$resim}, '') AS resim,
-                ISNULL(CONVERT(nvarchar(50), h.yatak_sayisi), '') AS yatak_sayisi,
+                ISNULL({$yatakSayisi}, '') AS yatak_sayisi,
                 ISNULL(CONVERT(nvarchar(50), h.yatak_odasi), '') AS oda_sayisi,
                 ISNULL(es.ad + ' ' + es.soyad, '') AS ev_sahibi,
                 ISNULL(d.baslik, '') AS bolge,

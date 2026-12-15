@@ -74,6 +74,13 @@ return [
     // Bkz. src/Controller/FaqController.php
     'faq_management' => false,
 
+    // true: promosyon kodu sadece secilen villalarda gecerli olabilir. Promosyon Kodlari ekraninda "Gecerli villalar"
+    // secimi cikar; secim dbo.promotionCodeHomes'a yazilir (kolon setup'i olusturur). Villa secilmeyen kod eskisi gibi tum
+    // villalarda gecerlidir. Fiyat hesabi (calculate) kodu secilmeyen villada uygulamaz.
+    // false (varsayilan): secim yok, tablo okunmaz; tum kodlar tum villalarda gecerli. Villa Kiralama > Config ekranindan
+    // degistirilir. Bkz. src/Support/PromotionCodeHomes.php
+    'promotion_code_homes' => false,
+
     // Ilan detayinda (yeni ilan / duzenleme) gosterilecek site-ozel ek homes alanlari. Her panelde olmayan alanlar
     // oldugu icin varsayilan bos; Villa Kiralama > Config ekranindan secilir. Katalog: src/Support/HomesExtraFields.php
     // takvimadi, orj_ad, ekstra, rez_takibi, rez_takip_yeri, rez_takip_yeri_adi, oda_sayisi, m2, kat_sayisi,
@@ -182,10 +189,21 @@ return [
     // 'GavelBelgeSureli': 0 suresiz, 1 sureli. Villa Kiralama > Config ekranindan degistirilir.
     'gavel_duration_column' => 'belgeSuresiTipi',
 
+    // Villa listesi (/homes, katalog / Teklif Olustur) tarihli arama: Fn_yenifiyathesapla 0 dondurdugunde
+    // false (varsayilan): villa elenir.
+    // true: eski panelin Fn_yenifiyathesapla2 fiyati kullanilir; onda fiyati olan villa listelenir (orn. KayakoyVillas'ta
+    // satisa kapali villalar; sonuc ve fiyat eski panel villaAra.asp ile ayni). Sezon fiyati olmayan villa yine gelmez.
+    // Villa Kiralama > Config ekranindan degistirilir.
+    'homes_search_include_zero_price' => false,
+
     // BTRANS taşınmaz kodu öneki (XML <siteKodu>, liste ve Excel'deki "Taşınmazın Sitedeki Kodu").
     // Kod = önek + '-' + homes.id  (örn. 'EK' -> 'EK-123'). Boş bırakılırsa önek eklenmez, kod yalnızca homes.id olur.
     // Yalnızca harf, rakam, '_' ve '-' kullanılır. Siteye göre app.local.php içinde ya da Config ekranından değiştirilir.
     'btrans_property_code_prefix' => '',
+
+    // BTRANS kayıt listesinde sanal POS filtresi (btrans.asp sanal_pos). true iken /btrans/records
+    // sanal_pos=1,2 parametresiyle yalnızca seçilen POS'larla ödenen rezervasyonları listeler; false iken parametre yok sayılır.
+    'btrans_sanal_pos_filter' => false,
 
     // Ozel listelerin (CustomList) sayfasinin acildigi sayfalar.cat degeri (eski panel CustomListAdd).
     // Panel site 3 icin 436, digerleri icin 391 kullanir; farkli sitede app.local.php icinde override edilir.
@@ -294,6 +312,10 @@ return [
     // Panel bağlantı sorgusu: (Select url from sayfalar{dbtable} where id=24) as iptalurl. 0 ya da bulunamazsa
     // genel{dbtable}.iptalUrl kolonu denenir. Siteye göre app.local.php içinde [1 => 24, 2 => 30] gibi verilebilir.
     'reservation_cancellation_page_id' => 24,
+    // Belge şablonlarındaki {{site_kiralama_sozlesmesi}} metninin sayfası (sayfalar{dbtable}.id). 0: url'si
+    // "kiralama-sozlesmesi" / "rental-agreement" olan sayfa (panel belgeler/sozlesme.asp). Kayaköy kiralama.asp: 25.
+    // {{site_iptal_sartlari}} içeriği reservation_cancellation_page_id sayfasından okunur.
+    'reservation_rental_agreement_page_id' => 0,
     // Onay e-postasındaki "Rezervasyonlarım" / "Misafir Bilgilerini Doldur" linkinin sayfası (sayfalar.id).
     'reservation_my_reservations_page_id' => 3,
 
@@ -566,6 +588,7 @@ return [
         'destinations_short_description' => 'bool',
         'seo_meta_keywords' => 'bool',
         'faq_management' => 'bool',
+        'promotion_code_homes' => 'bool',
         'homes_discount_type' => 'bool',
         'homes_discount_types' => 'array',
         'guest_movements_home_id_column' => 'bool',
@@ -593,7 +616,9 @@ return [
         'reservation_discount' => 'array',
         'reservation_mail' => 'array',
         'gavel_duration_column' => 'string',
+        'homes_search_include_zero_price' => 'bool',
         'btrans_property_code_prefix' => 'string',
+        'btrans_sanal_pos_filter' => 'bool',
     ],
 
     // DB bilgileri ($config['db']) ve Domain sabitinin geldiaği,

@@ -4404,6 +4404,8 @@ WHERE k.odeme = {$paymentType}
      * @query startDate string Başlangıç tarihi (YYYY-MM-DD veya DD.MM.YYYY)
      * @query endDate string Bitiş tarihi (YYYY-MM-DD veya DD.MM.YYYY)
      * @query dateType string Tarih alanı: rez_tarihi (varsayılan), gelecek_tarih, islem_tarihi
+     * @query bookingStartDate string Rezervasyonun alındığı tarih (kayitlar.islem_tarihi) başlangıcı; boş/'all' = filtre yok
+     * @query bookingEndDate string Rezervasyonun alındığı tarih (kayitlar.islem_tarihi) bitişi; boş/'all' = filtre yok
      * @query villas string|array Villa ID listesi (virgülle ayrılmış veya dizi, örn: 101,102 veya 'all')
      * @query paymentType string|int Ödeme tipi: 1 (Kredi Kartı), 2 (Havale / EFT), 3 (Nakit) veya 'all'
      * @query paidStatus string|int Ödendi durumu: 1 (Ödenen), 0 (Bekleyen) veya 'all'
@@ -4457,6 +4459,14 @@ WHERE k.odeme = {$paymentType}
             $dateType = 'rez_tarihi';
         }
         $dateExpr = "COALESCE(TRY_CONVERT(date, {$dateCol}, 104), TRY_CONVERT(date, {$dateCol}, 103), TRY_CONVERT(date, {$dateCol}, 120), TRY_CONVERT(date, {$dateCol}))";
+
+        // 1b. Rezervasyonun alındığı tarih aralığı (kayitlar.islem_tarihi); yukarıdaki aralıkla birlikte (VE) uygulanır.
+        $bookingStartDate = $this->vaultOptionalDate($this->request->query('bookingStartDate'));
+        $bookingEndDate = $this->vaultOptionalDate($this->request->query('bookingEndDate'));
+        if ($bookingStartDate !== null && $bookingEndDate !== null && $bookingEndDate < $bookingStartDate) {
+            [$bookingStartDate, $bookingEndDate] = [$bookingEndDate, $bookingStartDate];
+        }
+        $bookingDateExpr = "COALESCE(TRY_CONVERT(date, k.islem_tarihi, 104), TRY_CONVERT(date, k.islem_tarihi, 103), TRY_CONVERT(date, k.islem_tarihi, 120), TRY_CONVERT(date, k.islem_tarihi))";
 
         // 2. Villalar
         $villasRaw = $this->request->query('villas');
@@ -4539,6 +4549,14 @@ WHERE k.odeme = {$paymentType}
         if ($endDate !== null && $endDate !== '') {
             $where[] = "{$dateExpr} <= :end_date";
             $params[':end_date'] = $endDate;
+        }
+        if ($bookingStartDate !== null) {
+            $where[] = "{$bookingDateExpr} >= :booking_start_date";
+            $params[':booking_start_date'] = $bookingStartDate;
+        }
+        if ($bookingEndDate !== null) {
+            $where[] = "{$bookingDateExpr} <= :booking_end_date";
+            $params[':booking_end_date'] = $bookingEndDate;
         }
 
         if ($villaIds !== []) {
@@ -4653,6 +4671,10 @@ WHERE k.odeme = {$paymentType}
                     'endDate' => $endDate,
                     'dateType' => $dateType,
                 ],
+                'bookingDateRange' => [
+                    'startDate' => $bookingStartDate,
+                    'endDate' => $bookingEndDate,
+                ],
                 'filters' => [
                     'villas' => $villaIds,
                     'paymentTypes' => $paymentTypes,
@@ -4662,6 +4684,21 @@ WHERE k.odeme = {$paymentType}
                 ],
             ],
         ]);
+    }
+
+    /** Kasa raporu isteğe bağlı tarih parametresi: boş, 'all', 'tum', 'tumu' => null; aksi halde Y-m-d. */
+    private function vaultOptionalDate($raw): ?string
+    {
+        if ($raw === null || is_array($raw)) {
+            return null;
+        }
+        $str = trim((string) $raw);
+        if ($str === '' || in_array(strtolower($str), ['all', 'tum', 'tumu'], true)) {
+            return null;
+        }
+        $parsed = $this->parseDate($str, '');
+
+        return $parsed === '' ? null : $parsed;
     }
 
     /**

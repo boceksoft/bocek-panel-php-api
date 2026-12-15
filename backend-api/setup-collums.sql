@@ -4851,3 +4851,90 @@ BEGIN
 ALTER TABLE [dbo].[kayitlar] ADD [raporNot] nvarchar(MAX) NULL;
 END;
 GO
+
+-- Ozel listenin kayitli filtresi (JSON: bolge, tip, ozellik, kisiMin, kisiMax, yatakOdasi, anindaOnay, orderBy).
+-- NULL: liste elle eklenen villalardan (CustomListHomes) olusur, mevcut listeler boyle kalir. Bkz. Support/CustomListFilter.php
+IF OBJECT_ID(N'[dbo].[CustomList]', N'U') IS NOT NULL
+    AND COL_LENGTH(N'[dbo].[CustomList]', N'FilterJson') IS NULL
+BEGIN
+ALTER TABLE [dbo].[CustomList] ADD [FilterJson] nvarchar(MAX) NULL;
+END;
+GO
+
+-- Villa bazli promosyon kodu (config promotion_code_homes): koda bagli villalar. Kodun satiri yoksa tum villalarda gecerli.
+-- Bkz. Support/PromotionCodeHomes.php
+IF OBJECT_ID(N'[dbo].[promotionCodes]', N'U') IS NOT NULL
+    AND OBJECT_ID(N'[dbo].[promotionCodeHomes]', N'U') IS NULL
+BEGIN
+CREATE TABLE [dbo].[promotionCodeHomes]
+(
+    [id]              int IDENTITY(1,1) NOT NULL CONSTRAINT [PK_promotionCodeHomes] PRIMARY KEY,
+    [promotionCodeId] int NOT NULL,
+    [homeId]          int NOT NULL,
+    CONSTRAINT [UQ_promotionCodeHomes_code_home] UNIQUE ([promotionCodeId], [homeId])
+);
+END;
+GO
+
+-- Villa bazli odeme ayarlari (Natsisa ilan duzenle > Odeme Ayarlari). Villa basina en fazla iki satir:
+--   Mode 0 = Normal (talep / rezervasyon), Mode 1 = Hemen Kirala (KiralamaTakvimi.CalendarHomes.BookableDirectly ile gelen).
+-- Her alan NULL = devral: Hemen Kirala -> villanin Normal ayari -> sitenin genel ayari (Tanimlamalar > Odeme Ayarlari).
+-- InstallmentVirtualPosId 0 = Otomatik (tum bankalar). Site SendReservation cozulmus degeri kayitlar'a yazar.
+-- Bkz. Support/HomePaymentSettings.php, HomePaymentSettingsController.
+IF OBJECT_ID(N'[dbo].[HomePaymentSettings]', N'U') IS NULL
+BEGIN
+CREATE TABLE [dbo].[HomePaymentSettings]
+(
+    [Id]                      int IDENTITY(1,1) NOT NULL CONSTRAINT [PK_HomePaymentSettings] PRIMARY KEY,
+    [HomeId]                  int NOT NULL,
+    [Mode]                    tinyint NOT NULL,
+    [VirtualPosId]            int NULL,
+    [Installment]             bit NULL,
+    [InstallmentVirtualPosId] int NULL,
+    [MaxInstallmentCount]     int NULL,
+    [UpdatedAt]               datetime NOT NULL CONSTRAINT [DF_HomePaymentSettings_UpdatedAt] DEFAULT (getdate()),
+    [UpdatedBy]               nvarchar(150) NULL,
+    CONSTRAINT [UQ_HomePaymentSettings_Home_Mode] UNIQUE ([HomeId], [Mode])
+);
+END;
+GO
+
+-- Villanin cozulmus odeme ayari (sadece villa katmani): her zaman tek satir doner; NULL alan = sitenin genel ayarini kullan.
+-- @directly = 1: Hemen Kirala satiri once, eksik alan Normal satirdan.
+IF OBJECT_ID(N'[dbo].[fnHomePaymentSettings]', N'IF') IS NULL
+BEGIN
+    EXEC(N'
+    CREATE FUNCTION [dbo].[fnHomePaymentSettings](@homeId int, @directly bit)
+    RETURNS TABLE
+    AS
+    RETURN
+    SELECT
+        COALESCE(d.[VirtualPosId], n.[VirtualPosId]) AS [VirtualPosId],
+        COALESCE(d.[Installment], n.[Installment]) AS [Installment],
+        COALESCE(d.[InstallmentVirtualPosId], n.[InstallmentVirtualPosId]) AS [InstallmentVirtualPosId],
+        COALESCE(d.[MaxInstallmentCount], n.[MaxInstallmentCount]) AS [MaxInstallmentCount]
+    FROM (SELECT 1 AS [x]) s
+    LEFT JOIN [dbo].[HomePaymentSettings] n ON n.[HomeId] = @homeId AND n.[Mode] = 0
+    LEFT JOIN [dbo].[HomePaymentSettings] d ON d.[HomeId] = @homeId AND d.[Mode] = 1 AND @directly = 1
+    ');
+END;
+GO
+
+-- Rezervasyonun genel taksit ust siniri (villa odeme ayari "En fazla taksit"; tum POS'lar: banka taksit tablosu, ZiraatPay, Tiko).
+-- POS'a ozel ZiraatPayMaxInstallmentCount'tan ayridir; ikisi birden doluysa kucugu gecerli. NULL = sinir yok.
+IF OBJECT_ID(N'[dbo].[kayitlar]', N'U') IS NOT NULL
+    AND COL_LENGTH(N'[dbo].[kayitlar]', N'MaxInstallmentCount') IS NULL
+BEGIN
+ALTER TABLE [dbo].[kayitlar] ADD [MaxInstallmentCount] int NULL;
+END;
+GO
+
+-- Villa detayi "Bilgilendirme Kisisi": giris bilgilendirmesi gibi ev sahibi mesajlarinin alicisi.
+-- 0 = Ev sahibi (varsayilan), 1 = Bakimci. guest-movements bilgilendirme_kisisi_teli kolonunu buna gore doner.
+IF OBJECT_ID(N'[dbo].[homes]', N'U') IS NOT NULL
+    AND COL_LENGTH(N'[dbo].[homes]', N'bilgilendirme_kisisi') IS NULL
+BEGIN
+ALTER TABLE [dbo].[homes] ADD [bilgilendirme_kisisi] tinyint NOT NULL
+    CONSTRAINT [DF_homes_bilgilendirme_kisisi] DEFAULT 0;
+END;
+GO

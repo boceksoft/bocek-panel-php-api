@@ -357,6 +357,18 @@ final class HomesManagementDetailUpdateController extends Controller
     }
 
     /**
+     * Bilgilendirme Kisisi degeri: "bakimci"/"1" -> 1, diger her sey (ev sahibi, bos) -> 0.
+     *
+     * @param mixed $value
+     */
+    private function notifyPersonDbValue($value): string
+    {
+        $value = strtolower(trim((string) $value));
+
+        return in_array($value, ['1', 'bakimci', 'bakımcı', 'caretaker'], true) ? '1' : '0';
+    }
+
+    /**
      * @param array<string,mixed> $payload
      * @return array<string,mixed>
      */
@@ -377,6 +389,8 @@ final class HomesManagementDetailUpdateController extends Controller
             'bakimciadi' => 'bakimciad',
             'bakimcitel' => 'bakimcitel',
             'evsahibi' => 'evsahibi',
+            // Bilgilendirme Kisisi: 0 = Ev sahibi (varsayilan), 1 = Bakimci (kolon yoksa atlanir).
+            'bilgilendirmekisisi' => 'bilgilendirme_kisisi',
             'whatsappgrupadi' => $this->whatsappColumn() ?? 'whatsapp_grup',
             'yetkilifirma' => 'yetkilifirma',
             // Ilan notu: panel homes.not kullaniyor (not2'yi hicbir panel formu doldurmuyor).
@@ -413,6 +427,7 @@ final class HomesManagementDetailUpdateController extends Controller
             'genelBilgiler.iletisimBilgileri.bakimciBilgisi.ad_soyad' => 'bakimciad',
             'genelBilgiler.iletisimBilgileri.bakimciBilgisi.telefon' => 'bakimcitel',
             'genelBilgiler.iletisimBilgileri.evSahibiBilgisi.id' => 'evsahibi',
+            'genelBilgiler.iletisimBilgileri.bilgilendirme_kisisi' => 'bilgilendirme_kisisi',
             'genelBilgiler.iletisimBilgileri.whatsapp_grup_adi' => $this->whatsappColumn() ?? 'whatsapp_grup',
             'genelBilgiler.iletisimBilgileri.yetkili_firma_adi' => 'yetkilifirma',
             'genelBilgiler.yoneticiBilgileri.ilan_notlari' => 'not',
@@ -445,6 +460,9 @@ final class HomesManagementDetailUpdateController extends Controller
             // Ev sahibi secilmediyse panel gibi Admin (0) yazilir; NULL kalinca panelde sorun cikiyordu.
             if ($column === 'evsahibi' && ($value === '' || $value === null)) {
                 $value = '0';
+            }
+            if ($column === 'bilgilendirme_kisisi') {
+                $value = $this->notifyPersonDbValue($value);
             }
             $updates[$column] = $column === 'doviz' ? $this->currencyDbValue($value) : $value;
         }

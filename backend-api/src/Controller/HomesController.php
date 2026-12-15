@@ -246,10 +246,17 @@ final class HomesController extends Controller
             ? "LTRIM(RTRIM(ISNULL(CONVERT(nvarchar(255), h.evkodu), N''))) AS evkodu, "
             : "N'' AS evkodu, ";
 
+        // Hasar depozitosu: homes.hasar{site soneki} (yoksa homes.hasar); villanin dovizinde girilir, fiyat gibi
+        // secilen dovize cevrilir (CalculateController damage_deposit ile ayni kaynak).
+        $hasarColumn = ($dbt !== '' && $this->homesHasColumn($pdo, 'hasar' . $dbt)) ? 'hasar' . $dbt : 'hasar';
+        $hasarExpr = $this->homesHasColumn($pdo, $hasarColumn)
+            ? "ISNULL(TRY_CONVERT(decimal(18, 2), NULLIF(CONVERT(varchar(64), h.[{$hasarColumn}]), '')), 0)"
+            : null;
+
         $sql = $this->buildSql(compact(
             'dbt', 'doviz', 'takvimSelect', 'hedefKur', 'ksqlx', 'ksql', 'nettarihSql',
             'takvimCross', 'hasDate', 't1', 't2', 'dsql2', 'takvimWhere', 'includeInactive', 'onlyInactive',
-            'gun', 'kisasureli', 'availabilitySelect', 'evkoduSelect', 'finRateId', 'finCurrencyId'
+            'gun', 'kisasureli', 'availabilitySelect', 'evkoduSelect', 'finRateId', 'finCurrencyId', 'hasarExpr'
         ));
 
         // Dinamik WHERE
@@ -284,9 +291,14 @@ final class HomesController extends Controller
         }
 
         // Katalog detayli filtre "Belge Durumu" (FiltersController gavel_rules): belge no dolu ve belge pasif degil = belgeli.
-        //   1: sureli belgeli, 2: suresiz belgeli, 3: belgesiz (belge no yok / belge pasif), 0 veya bos: filtre yok.
+        //   1: sureli belgeli, 2: suresiz belgeli, 3: belgesiz (belge no yok / belge pasif),
+        //   4: satisa kapali sureli, 5: satisa kapali suresiz (belge pasif, kanun.gavel = 1; eski panel
+        //   gavelkurali=2 + belgesuresi gibi belge no sart degil). 0 veya bos: filtre yok.
         // gavelkurali'den ayri: onu gondermeyen ekranlarin varsayilani (gavelkurali=1) degismez.
-        if ($belgeDurumu === '1' || $belgeDurumu === '2' || $belgeDurumu === '3') {
+        if ($belgeDurumu === '4' || $belgeDurumu === '5') {
+            $duration = $belgeDurumu === '4' ? 2 : 1;
+            $sql .= ' AND kanun.homeId IS NOT NULL AND ISNULL(kanun.gavel, 0) = 1 AND ' . $this->gavelDurationSql('kanun') . " = {$duration}";
+        } elseif ($belgeDurumu === '1' || $belgeDurumu === '2' || $belgeDurumu === '3') {
             $hasDocument = "(kanun.homeId IS NOT NULL AND LTRIM(RTRIM(ISNULL(CONVERT(nvarchar(255), kanun.gavelBelgeNo), N''))) <> N'' AND ISNULL(kanun.gavel, 0) = 0)";
             if ($belgeDurumu === '3') {
                 $sql .= " AND NOT {$hasDocument}";
@@ -578,6 +590,7 @@ final class HomesController extends Controller
             if (isset($row['fiyat'])) {
                 $row['fiyat'] = (int) round((float) $row['fiyat']);
             }
+            $row['hasar_depozitosu'] = (int) ($row['hasar_depozitosu'] ?? 0);
             if (isset($row['girisbosluk']) && (int) $row['girisbosluk'] === 999) {
                 $row['girisbosluk'] = null;
             }
@@ -677,6 +690,7 @@ final class HomesController extends Controller
         $homeRate = "TRY_CONVERT(decimal(18, 6), NULLIF(CONVERT(varchar(64), h.kur), ''))";
         $currencyRate = 'rate_num.rate';
         $price = '(fiyatlar_num.sqfiyat + ISNULL(cleaning_fee.val, 0))';
+        $hasarExpr = $c['hasarExpr'] ?? null;
 
         $finRateId = (int) ($c['finRateId'] ?? 0);
         $finCurrencyId = (int) ($c['finCurrencyId'] ?? 0);
@@ -774,8 +788,16 @@ SELECT
             WHEN '{$c['doviz']}' = 'tl' THEN ({$price} * {$currencyRate})
             ELSE ({$price} * {$currencyRate} / NULLIF({$c['hedefKur']}, 0))
         END), 0
-    ) AS INT) AS fiyat, 
-    {$c['ksqlx']}   
+    ) AS INT) AS fiyat,
+    " . ($hasarExpr !== null ? "CAST(ROUND(
+        (CASE
+            WHEN h.doviz = '{$c['doviz']}' THEN {$hasarExpr}
+            WHEN h.doviz = 'tl' THEN ({$hasarExpr} / NULLIF({$c['hedefKur']}, 0))
+            WHEN '{$c['doviz']}' = 'tl' THEN ({$hasarExpr} * {$currencyRate})
+            ELSE ({$hasarExpr} * {$currencyRate} / NULLIF({$c['hedefKur']}, 0))
+        END), 0
+    ) AS INT)" : '0') . " AS hasar_depozitosu,
+    {$c['ksqlx']}
     h.banyo, 
     " . (empty($c['includeInactive']) ? '' : "h.aktif{$c['dbt']} AS aktif,") . "
     d1.baslik{$c['dbt']} + ' / ' + d2.baslik{$c['dbt']} AS bolgebaslik,
@@ -786,9 +808,11 @@ FROM homes AS h
 LEFT JOIN rate ON rate.CurrencyName = h.doviz
 {$finRateApply}
 CROSS APPLY (
-    -- Villanin dovizinden TL'ye kur: fiyat hesaplama ile ayni sira (Finance son kur -> villanin sabit kuru -> eski rate tablosu).
-    -- Liste fiyati, fiyat filtresi ve fiyata gore siralama hep bu kuru kullanir.
+    -- Villanin dovizinden TL'ye kur. Liste fiyati, fiyat filtresi ve fiyata gore siralama hep bu kuru kullanir.
+    -- Hedef TL ise villanin sabit kuru (homes.kur > 0) once gelir; hedef baska dovizse sabit kur karismaz,
+    -- guncel capraz kur kullanilir (fiyat hesaplama ile ayni kural). Sira: [sabit kur] -> Finance son kur -> sabit kur -> eski rate tablosu.
     SELECT COALESCE(
+        " . ($c['doviz'] === 'tl' ? "CASE WHEN {$homeRate} > 0 THEN {$homeRate} END," : '') . "
         NULLIF(fin_rate.Buy, 0),
         CASE WHEN {$homeRate} > 0 THEN {$homeRate} END,
         TRY_CONVERT(decimal(18, 6), NULLIF(CONVERT(varchar(64), rate.rate), '')),
@@ -902,11 +926,18 @@ WHERE " . (empty($c['includeInactive']) ? "h.aktif{$c['dbt']} = 1" : (empty($c['
         if ($netTarih === '0') {
             return 'SELECT nettarih.fiyat AS sqfiyat';
         }
-        if ($kisasureli) {
-            return "SELECT dbo.Fn_yenifiyathesapla(kisasureli.tarih, kisasureli.tarih2, h.id, {$siteId}) AS sqfiyat";
+        $args = $kisasureli
+            ? "kisasureli.tarih, kisasureli.tarih2, h.id, {$siteId}"
+            : "CONVERT(date, '{$t1}', 104), CONVERT(date, '{$t2}', 104), h.id, 1";
+
+        // Config homes_search_include_zero_price: Fn_yenifiyathesapla 0 dondururse (orn. KayakoyVillas'ta satisa
+        // kapali villa) eski panelin Fn_yenifiyathesapla2 fiyati kullanilir (villaAra.asp ile ayni sonuc ve fiyat).
+        // Iki fonksiyonda da fiyati olmayan (sezon fiyati girilmemis) villa "sqfiyat > 0" ile yine elenir.
+        if (!empty($this->app['homes_search_include_zero_price'])) {
+            return "SELECT ISNULL(NULLIF(dbo.Fn_yenifiyathesapla({$args}), 0), dbo.Fn_yenifiyathesapla2({$args})) AS sqfiyat";
         }
 
-        return "SELECT dbo.Fn_yenifiyathesapla(CONVERT(date, '{$t1}', 104), CONVERT(date, '{$t2}', 104), h.id, 1) AS sqfiyat";
+        return "SELECT dbo.Fn_yenifiyathesapla({$args}) AS sqfiyat";
     }
 
     /**
