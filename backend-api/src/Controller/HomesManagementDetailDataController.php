@@ -69,6 +69,8 @@ final class HomesManagementDetailDataController extends Controller
         $selectableData['sahte_indirim'] = !empty($this->app['homes_fake_discount']);
         // Eksik ilan kaydi (config homes_save_incomplete): acikken Taslak yok, eksik alanlar onayla kaydedilir.
         $selectableData['eksik_kaydet'] = !empty($this->app['homes_save_incomplete']);
+        // Bilgilendirme Kisisi (config homes_notify_person): acikken ilan detayinda Ev sahibi / Bakimci secimi gosterilir.
+        $selectableData['bilgilendirme_kisisi'] = !empty($this->app['homes_notify_person']);
         // One cikan ozellikler (config homes_featured_features): acikken Ozellikler sekmesinde secim bolumu gosterilir.
         // Hic one cikan ozellik tanimli degilse (veya tablo yoksa) bolum gosterilmez.
         $selectableData['one_cikan_ozellikler_aktif'] = !empty($this->app['homes_featured_features'])
@@ -115,6 +117,7 @@ final class HomesManagementDetailDataController extends Controller
             'indirim_turleri' => $selectableData['indirim_turleri'],
             'sahte_indirim' => $selectableData['sahte_indirim'],
             'eksik_kaydet' => $selectableData['eksik_kaydet'],
+            'bilgilendirme_kisisi' => $selectableData['bilgilendirme_kisisi'],
         ]);
     }
 

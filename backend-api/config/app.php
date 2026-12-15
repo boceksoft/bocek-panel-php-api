@@ -17,6 +17,11 @@ return [
     // tamamlanma yuzdesi yine gosterilir, "eksik, yine de kaydedilsin mi?" diye sorulur. false (varsayilan): eksikse kaydedilmez.
     'homes_save_incomplete' => false,
 
+    // true: ilan detayinda "Bilgilendirme Kisisi" (Ev sahibi / Bakimci) secimi gosterilir (homes.bilgilendirme_kisisi).
+    // Simdilik sadece Natsisa Operasyon giris bilgilendirmesi kullaniyor (guest-movements bilgilendirme_kisisi_teli/ismi).
+    // false (varsayilan): secim gizli, herkes ev sahibi sayilir. Villa Kiralama > Config ekranindan degistirilir.
+    'homes_notify_person' => false,
+
     // Teklif Al / katalog villa aramasinda kisi filtresi.
     // true: secilen kisi sayisini alan tum villalar (kapasite >= kisi; 2 kisi -> 2, 3, 4, 5... kisilik).
     // false (varsayilan): eski panel (ASP) araligi; 1 -> 1-2, cift -> kisi..kisi+2 (2 -> 2-4), tek -> kisi-1..kisi+1.
@@ -565,6 +570,7 @@ return [
         'homes_management_use_villa_of_month_column' => 'bool',
         'homes_management_use_villa_of_day_column' => 'bool',
         'homes_save_incomplete' => 'bool',
+        'homes_notify_person' => 'bool',
         'homes_search_capacity_at_least' => 'bool',
         'homes_search_simple_order' => 'bool',
         'homes_meta_title_min_length' => 'int',
