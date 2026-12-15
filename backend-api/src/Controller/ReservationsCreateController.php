@@ -352,6 +352,11 @@ final class ReservationsCreateController extends Controller
         if ($homePayment['maxInstallmentCount'] !== null) {
             $put('MaxInstallmentCount', $homePayment['maxInstallmentCount']);
         }
+        // ZiraatPay taksit sınırı (genel; site SendReservation da yazar). Boş kalırsa sitede ZiraatPay taksit seçilemiyordu.
+        $ziraatMax = $this->defaultZiraatPayMax($pdo, $suffix);
+        if ($ziraatMax !== null) {
+            $put('ZiraatPayMaxInstallmentCount', $ziraatMax);
+        }
 
         // Tutarlar: panel biçiminde sıfır; fiyat hemen ardından reservation-update ile yazılır.
         $zero = $this->formatMoney(0, $currency);
@@ -609,6 +614,27 @@ final class ReservationsCreateController extends Controller
         }
 
         return $result;
+    }
+
+    /** genel{dbtable}.ZiraatPayMaxInstallmentCount, kolon yoksa genel; boş / 0 ise null. */
+    private function defaultZiraatPayMax(PDO $pdo, string $suffix): ?int
+    {
+        foreach (array_unique([$suffix, '']) as $tableSuffix) {
+            $columns = $this->columns($pdo, 'dbo.genel' . $tableSuffix);
+            if (!isset($columns['ziraatpaymaxinstallmentcount'])) {
+                continue;
+            }
+            try {
+                $row = $pdo->query('SELECT TOP 1 ZiraatPayMaxInstallmentCount AS m FROM genel' . $tableSuffix)->fetch(PDO::FETCH_ASSOC) ?: [];
+            } catch (\PDOException $e) {
+                continue;
+            }
+            $max = (int) ($row['m'] ?? 0);
+
+            return $max > 0 ? min(12, $max) : null;
+        }
+
+        return null;
     }
 
     /**

@@ -96,7 +96,10 @@ final class VirtualPosController extends Controller
      * Rezervasyonun taksit izni (kayitlar.taksit) ve taksitli POS'u (kayitlar.InstallmentVirtualPosId; 0/NULL = Otomatik).
      * Kolonlardan biri yoksa null (ekranda gösterilmez).
      *
-     * @return array{izin:bool,posId:int}|null
+     * maxTaksit: kayitlar.MaxInstallmentCount (tüm POS'lar; null = sınır yok). ziraatPayMaxTaksit: kayitlar.ZiraatPayMaxInstallmentCount
+     * (sadece ZiraatPay). Kolon yoksa alan dönmez (ekranda gösterilmez).
+     *
+     * @return array{izin:bool,posId:int,maxTaksit?:?int,ziraatPayMaxTaksit?:?int}|null
      */
     private function installmentOfReservation(array $reservation): ?array
     {
@@ -105,10 +108,29 @@ final class VirtualPosController extends Controller
             return null;
         }
 
-        return [
+        $result = [
             'izin' => $this->truthy($row['taksit']),
             'posId' => max(0, (int) ($row['installmentvirtualposid'] ?? 0)),
         ];
+        if (array_key_exists('maxinstallmentcount', $row)) {
+            $result['maxTaksit'] = $this->installmentCount($row['maxinstallmentcount']);
+        }
+        if (array_key_exists('ziraatpaymaxinstallmentcount', $row)) {
+            $result['ziraatPayMaxTaksit'] = $this->installmentCount($row['ziraatpaymaxinstallmentcount']);
+        }
+
+        return $result;
+    }
+
+    /** Taksit sayısı 1-12; boş / 0 / geçersiz = null. */
+    private function installmentCount($value): ?int
+    {
+        if ($value === null || $value === '' || !is_numeric($value)) {
+            return null;
+        }
+        $value = (int) $value;
+
+        return $value >= 1 ? min(12, $value) : null;
     }
 
     /**
@@ -123,7 +145,7 @@ final class VirtualPosController extends Controller
         if ((int) $stmt->fetchColumn() !== 1) {
             return null;
         }
-        $result = ['izin' => false, 'posId' => 0];
+        $result = ['izin' => false, 'posId' => 0, 'maxTaksit' => null];
         try {
             $row = $pdo->query('SELECT TOP 1 * FROM genel')->fetch(PDO::FETCH_ASSOC) ?: [];
         } catch (\Throwable $e) {
@@ -132,6 +154,11 @@ final class VirtualPosController extends Controller
         $row = array_change_key_case($row, CASE_LOWER);
         $result['izin'] = $this->truthy($row['defaultinstallment'] ?? null);
         $result['posId'] = max(0, (int) ($row['defaultinstallmentvirtualposid'] ?? 0));
+        // Genel taksit sınırı yok (villa ayarı forNewReservation'da yazılır); ZiraatPay sınırı genel'den (reservations-create ile aynı).
+        $result['maxTaksit'] = null;
+        if (array_key_exists('ziraatpaymaxinstallmentcount', $row)) {
+            $result['ziraatPayMaxTaksit'] = $this->installmentCount($row['ziraatpaymaxinstallmentcount']);
+        }
 
         return $result;
     }
@@ -160,6 +187,9 @@ final class VirtualPosController extends Controller
             }
             if ($homePayment['installmentVirtualPosId'] !== null) {
                 $installment['posId'] = $homePayment['installmentVirtualPosId'];
+            }
+            if ($homePayment['maxInstallmentCount'] !== null) {
+                $installment['maxTaksit'] = $homePayment['maxInstallmentCount'];
             }
         }
 

@@ -93,6 +93,8 @@ final class ReservationUpdateController extends Controller
      * @body bankaId int Havale banka hesabı (kayitlar.banka = hesaplar.id; boş/0 = seçilmemiş; WhatsApp / SMS'te tek hesap bu olur)
      * @body taksit bool Taksite izin ver (kayitlar.taksit)
      * @body taksitliVirtualPosId int Taksitli POS (kayitlar.InstallmentVirtualPosId; 0 = Otomatik, tüm bankalar)
+     * @body maxTaksit int|null En fazla taksit, tüm POS'lar (kayitlar.MaxInstallmentCount; 1-12, boş/0 = sınır yok)
+     * @body ziraatPayMaxTaksit int ZiraatPay taksit sınırı (kayitlar.ZiraatPayMaxInstallmentCount; 1-12)
      * @body listeFiyati number Liste (indirimsiz) fiyat (eskifiyat)
      * @body toplamTutar number Toplam (indirimli) fiyat
      * @body onOdeme number Ön ödeme
@@ -258,6 +260,23 @@ final class ReservationUpdateController extends Controller
             // 0 = Otomatik: site taksit sorgusunda banka filtresi uygulamaz (NULL'da sorgu hata veriyordu).
             $set[$kayitlar['installmentvirtualposid']['name']] = max(0, (int) $body['taksitliVirtualPosId']);
             $labels[$kayitlar['installmentvirtualposid']['name']] = 'Taksitli POS';
+        }
+        if (array_key_exists('maxTaksit', $body) && isset($kayitlar['maxinstallmentcount'])) {
+            // Villa ödeme ayarındaki "En fazla taksit"in rezervasyondaki kopyası; boş = sınır yok.
+            $max = $body['maxTaksit'] === null || $body['maxTaksit'] === '' ? 0 : (int) $body['maxTaksit'];
+            if ($max < 0 || $max > 12) {
+                throw new HttpException('Taksit sınırı 1 ile 12 arasında olmalıdır.', 'VALIDATION', 422);
+            }
+            $set[$kayitlar['maxinstallmentcount']['name']] = $max > 0 ? $max : null;
+            $labels[$kayitlar['maxinstallmentcount']['name']] = 'Taksit sınırı';
+        }
+        if (array_key_exists('ziraatPayMaxTaksit', $body) && isset($kayitlar['ziraatpaymaxinstallmentcount'])) {
+            $max = (int) $body['ziraatPayMaxTaksit'];
+            if ($max < 1 || $max > 12) {
+                throw new HttpException('ZiraatPay taksit sınırı 1 ile 12 arasında olmalıdır.', 'VALIDATION', 422);
+            }
+            $set[$kayitlar['ziraatpaymaxinstallmentcount']['name']] = $max;
+            $labels[$kayitlar['ziraatpaymaxinstallmentcount']['name']] = 'ZiraatPay taksit sınırı';
         }
 
         // ------------------------------------------------------------ para birimi + tutarlar
