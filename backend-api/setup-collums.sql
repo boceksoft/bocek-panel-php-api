@@ -4928,3 +4928,13 @@ BEGIN
 ALTER TABLE [dbo].[kayitlar] ADD [MaxInstallmentCount] int NULL;
 END;
 GO
+
+-- Villa detayi "Bilgilendirme Kisisi": giris bilgilendirmesi gibi ev sahibi mesajlarinin alicisi.
+-- 0 = Ev sahibi (varsayilan), 1 = Bakimci. guest-movements bilgilendirme_kisisi_teli kolonunu buna gore doner.
+IF OBJECT_ID(N'[dbo].[homes]', N'U') IS NOT NULL
+    AND COL_LENGTH(N'[dbo].[homes]', N'bilgilendirme_kisisi') IS NULL
+BEGIN
+ALTER TABLE [dbo].[homes] ADD [bilgilendirme_kisisi] tinyint NOT NULL
+    CONSTRAINT [DF_homes_bilgilendirme_kisisi] DEFAULT 0;
+END;
+GO
