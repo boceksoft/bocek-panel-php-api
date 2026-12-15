@@ -108,7 +108,14 @@ try {
 
     $queryString = http_build_query($queryParams);
 
-    $redirectTo = $domain . "/" . $aramaSayfasi . "?" . urldecode($queryString);
+    // Sayfa URL'si zaten tam adresse domain tekrar eklenmez (https://site/https://site/... olmasın)
+    $aramaSayfasi = trim((string)$aramaSayfasi);
+    if (preg_match('#^https?://#i', $aramaSayfasi) === 1) {
+        $redirectTo = rtrim($aramaSayfasi, '?&') . (strpos($aramaSayfasi, '?') === false ? '?' : '&') . urldecode($queryString);
+    } else {
+        $redirectTo = rtrim($domain, '/') . "/" . ltrim($aramaSayfasi, '/') . "?" . urldecode($queryString);
+    }
+    $redirectTo = preg_replace('#^https?://[^/?\#]+/+(https?):/+#i', '$1://', $redirectTo);
 
     $useExpirationColumns = isset($backendApiAppConfig['links_use_expiration_columns'])
         ? (bool)$backendApiAppConfig['links_use_expiration_columns']
