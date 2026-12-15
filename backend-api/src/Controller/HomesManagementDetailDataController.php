@@ -161,6 +161,7 @@ final class HomesManagementDetailDataController extends Controller
             $this->field('bakimciadi', 'string', 'bakimcilar'),
             $this->field('bakimcitel', 'string'),
             $this->field('evsahibi', 'integer', 'ev_sahipleri'),
+            $this->field('bilgilendirmekisisi', 'integer'),
             $this->field('whatsappgrupadi', 'string'),
             $this->field('yetkilifirma', 'string', 'yetkilifirmalar'),
             $this->field('ilannotlari', 'string'),
