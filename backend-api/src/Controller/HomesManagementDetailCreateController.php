@@ -961,6 +961,10 @@ final class HomesManagementDetailCreateController extends Controller
         if (isset($existingColumns['aktif']) && !array_key_exists('aktif', $insertValues)) {
             $insertValues['aktif'] = 0;
         }
+        // Kur gonderilmediyse (orn. TL villada alan gizli) NULL kalmasin, 0 yazilsin.
+        if (isset($existingColumns['kur']) && !array_key_exists('kur', $insertValues)) {
+            $insertValues['kur'] = 0;
+        }
         if (isset($existingColumns['template'], $existingColumns['aktif'])
             && !empty($insertValues['template'])
             && (int) $insertValues['template'] === 1

@@ -567,13 +567,22 @@ final class CalculateController extends Controller
             || ($weekendPrices && \App\Support\HomesPriceTable::hasWeekendPrices($pdo, $entityId, (int) $priceSite, $start, $end))
             ? \App\Support\HomesPriceTable::inlineSql($pdo, $start, $end, $entityId, (int) $priceSite, $weekendPrices)
             : "SELECT * FROM dbo.Natsisa_Fn_yenifiyathesapla_tablo('{$start}', '{$end}', {$entityId}, {$priceSite})";
+        // Villanin dovizinden hedef dovize kur:
+        // - hedef = villanin dovizi: 1 (cevrim yok)
+        // - hedef = TL ve villada sabit kur (homes.kur > 0): sabit kur
+        // - diger: Finance capraz kuru (yoksa eski davranis: villanin kuru, o da yoksa 1)
+        $buySql = "(CASE
+        WHEN FromC.CurrencyId IS NOT NULL AND FromC.CurrencyId = ToC.CurrencyId THEN 1
+        WHEN (ToC.CurrencyId = 1 OR UPPER(ToC.CurrencyCode) IN ('TRY', 'TL')) AND h.kur{$uzanti} > 0 THEN h.kur{$uzanti}
+        ELSE COALESCE(RD.Buy, NULLIF(h.kur{$uzanti}, 0), 1)
+    END)";
 
         $sql = "
 SELECT
-    FiyatTablosu.ToplamTutar * COALESCE(RD.Buy, NULLIF(h.kur{$uzanti}, 0), 1) AS fyt,
-    FiyatTablosu.IndirimTutari * COALESCE(RD.Buy, NULLIF(h.kur{$uzanti}, 0), 1) AS indirimTutari,
-    COALESCE(RD.Buy, NULLIF(h.kur{$uzanti}, 0), 1) AS Buy,
-    FiyatTablosu.SahteIndirimTutari * COALESCE(RD.Buy, NULLIF(h.kur{$uzanti}, 0), 1) AS SahteIndirimTutari,
+    FiyatTablosu.ToplamTutar * {$buySql} AS fyt,
+    FiyatTablosu.IndirimTutari * {$buySql} AS indirimTutari,
+    {$buySql} AS Buy,
+    FiyatTablosu.SahteIndirimTutari * {$buySql} AS SahteIndirimTutari,
     CASE WHEN EXISTS (
         SELECT 1
         FROM sonDakika
@@ -608,13 +617,13 @@ SELECT
           AND islem = 'emlak'
           AND '{$start}' BETWEEN {$anyTarih1} AND {$anyTarih2}
         ORDER BY id DESC
-    ), 0) * COALESCE(RD.Buy, NULLIF(h.kur{$uzanti}, 0), 1) AS temizlikFiyat,
+    ), 0) * {$buySql} AS temizlikFiyat,
     CASE WHEN h.kur{$uzanti} > 0 THEN h.kur{$uzanti} ELSE 0 END AS kur,
     h.depozito{$depozitoSuffix} AS depozito,
     dbo.FnRandomSplit(h.resim{$uzanti}, ',') AS resim,
     " . $this->homeTitleSql('h', "h.baslik{$uzanti}") . " AS baslik,
     -- Temizlik ucreti ve hasar depozitosu villanin dovizinde girilir (fiyat gibi); hedef dovize cevrilir.
-    ISNULL(TRY_CONVERT(decimal(18, 2), NULLIF(CONVERT(varchar(64), h.hasar{$uzanti}), '')), 0) * COALESCE(RD.Buy, NULLIF(h.kur{$uzanti}, 0), 1) AS hasar,
+    ISNULL(TRY_CONVERT(decimal(18, 2), NULLIF(CONVERT(varchar(64), h.hasar{$uzanti}), '')), 0) * {$buySql} AS hasar,
     h.kazancorani{$uzanti} AS kazancorani,
     ISNULL(ToC.CurrencyName, h.doviz{$uzanti}) AS CurrencyName,
     ISNULL(ToC.CurrencyCode, h.doviz{$uzanti}) AS CurrencyCode,

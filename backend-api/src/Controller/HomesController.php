@@ -808,9 +808,11 @@ FROM homes AS h
 LEFT JOIN rate ON rate.CurrencyName = h.doviz
 {$finRateApply}
 CROSS APPLY (
-    -- Villanin dovizinden TL'ye kur: fiyat hesaplama ile ayni sira (Finance son kur -> villanin sabit kuru -> eski rate tablosu).
-    -- Liste fiyati, fiyat filtresi ve fiyata gore siralama hep bu kuru kullanir.
+    -- Villanin dovizinden TL'ye kur. Liste fiyati, fiyat filtresi ve fiyata gore siralama hep bu kuru kullanir.
+    -- Hedef TL ise villanin sabit kuru (homes.kur > 0) once gelir; hedef baska dovizse sabit kur karismaz,
+    -- guncel capraz kur kullanilir (fiyat hesaplama ile ayni kural). Sira: [sabit kur] -> Finance son kur -> sabit kur -> eski rate tablosu.
     SELECT COALESCE(
+        " . ($c['doviz'] === 'tl' ? "CASE WHEN {$homeRate} > 0 THEN {$homeRate} END," : '') . "
         NULLIF(fin_rate.Buy, 0),
         CASE WHEN {$homeRate} > 0 THEN {$homeRate} END,
         TRY_CONVERT(decimal(18, 6), NULLIF(CONVERT(varchar(64), rate.rate), '')),
@@ -924,11 +926,18 @@ WHERE " . (empty($c['includeInactive']) ? "h.aktif{$c['dbt']} = 1" : (empty($c['
         if ($netTarih === '0') {
             return 'SELECT nettarih.fiyat AS sqfiyat';
         }
-        if ($kisasureli) {
-            return "SELECT dbo.Fn_yenifiyathesapla(kisasureli.tarih, kisasureli.tarih2, h.id, {$siteId}) AS sqfiyat";
+        $args = $kisasureli
+            ? "kisasureli.tarih, kisasureli.tarih2, h.id, {$siteId}"
+            : "CONVERT(date, '{$t1}', 104), CONVERT(date, '{$t2}', 104), h.id, 1";
+
+        // Config homes_search_include_zero_price: Fn_yenifiyathesapla 0 dondururse (orn. KayakoyVillas'ta satisa
+        // kapali villa) eski panelin Fn_yenifiyathesapla2 fiyati kullanilir (villaAra.asp ile ayni sonuc ve fiyat).
+        // Iki fonksiyonda da fiyati olmayan (sezon fiyati girilmemis) villa "sqfiyat > 0" ile yine elenir.
+        if (!empty($this->app['homes_search_include_zero_price'])) {
+            return "SELECT ISNULL(NULLIF(dbo.Fn_yenifiyathesapla({$args}), 0), dbo.Fn_yenifiyathesapla2({$args})) AS sqfiyat";
         }
 
-        return "SELECT dbo.Fn_yenifiyathesapla(CONVERT(date, '{$t1}', 104), CONVERT(date, '{$t2}', 104), h.id, 1) AS sqfiyat";
+        return "SELECT dbo.Fn_yenifiyathesapla({$args}) AS sqfiyat";
     }
 
     /**

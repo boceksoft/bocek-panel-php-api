@@ -189,6 +189,13 @@ return [
     // 'GavelBelgeSureli': 0 suresiz, 1 sureli. Villa Kiralama > Config ekranindan degistirilir.
     'gavel_duration_column' => 'belgeSuresiTipi',
 
+    // Villa listesi (/homes, katalog / Teklif Olustur) tarihli arama: Fn_yenifiyathesapla 0 dondurdugunde
+    // false (varsayilan): villa elenir.
+    // true: eski panelin Fn_yenifiyathesapla2 fiyati kullanilir; onda fiyati olan villa listelenir (orn. KayakoyVillas'ta
+    // satisa kapali villalar; sonuc ve fiyat eski panel villaAra.asp ile ayni). Sezon fiyati olmayan villa yine gelmez.
+    // Villa Kiralama > Config ekranindan degistirilir.
+    'homes_search_include_zero_price' => false,
+
     // BTRANS taşınmaz kodu öneki (XML <siteKodu>, liste ve Excel'deki "Taşınmazın Sitedeki Kodu").
     // Kod = önek + '-' + homes.id  (örn. 'EK' -> 'EK-123'). Boş bırakılırsa önek eklenmez, kod yalnızca homes.id olur.
     // Yalnızca harf, rakam, '_' ve '-' kullanılır. Siteye göre app.local.php içinde ya da Config ekranından değiştirilir.
@@ -609,6 +616,7 @@ return [
         'reservation_discount' => 'array',
         'reservation_mail' => 'array',
         'gavel_duration_column' => 'string',
+        'homes_search_include_zero_price' => 'bool',
         'btrans_property_code_prefix' => 'string',
         'btrans_sanal_pos_filter' => 'bool',
     ],
