@@ -310,7 +310,7 @@ final class ImgDownloadController extends Controller
     /**
      * Villa fotograflarini toplu yeniden adlandirir: { villaId, name, uploadIds[] } (galeri sirasiyla).
      * Ilk fotograf "name", sonrakiler "name (1)", "name (2)"... -> name.jpg, name-1.jpg, name-2.jpg.
-     * Hem upload.FileName hem dosya degisir: dosya uploads/property/{villaId}/ ve uploads/ ana dizininde varsa ikisinde de
+     * Hem upload.FileName hem dosya degisir: dosya uploads/property/{villaId}/, product/{villaId}/ ve uploads/ ana dizininde nerede varsa
      * (ana dizindeki ayni adli dosyayi baska bir upload kaydi kullaniyorsa ona dokunulmaz). Kapaksa homes.resim de guncellenir.
      * Hedef ad baska kayitta/dosyada varsa sonuna -2, -3 eklenir; dosya tasinamazsa yapilanlar geri alinir.
      *
@@ -346,6 +346,8 @@ final class ImgDownloadController extends Controller
 
         $uploadsDir = $this->uploadsDir();
         $villaDir = $uploadsDir . DIRECTORY_SEPARATOR . 'property' . DIRECTORY_SEPARATOR . $villaId;
+        // 30.10.2026 oncesi yuklemeler product/{villaId}/ altinda; onlar da ayni klasorde yeniden adlandirilir.
+        $legacyDir = $uploadsDir . DIRECTORY_SEPARATOR . 'product' . DIRECTORY_SEPARATOR . $villaId;
         $ownNames = array_flip(array_values($current));
         $slug = $this->slugFileName($base);
 
@@ -360,7 +362,8 @@ final class ImgDownloadController extends Controller
                 $candidate = ($n === 1 ? $wanted : $wanted . '-' . $n) . '.jpg';
                 if (isset($used[$candidate])) continue;
                 $onDisk = !isset($ownNames[$candidate])
-                    && (@file_exists($villaDir . DIRECTORY_SEPARATOR . $candidate) || @file_exists($uploadsDir . DIRECTORY_SEPARATOR . $candidate));
+                    && (@file_exists($villaDir . DIRECTORY_SEPARATOR . $candidate) || @file_exists($legacyDir . DIRECTORY_SEPARATOR . $candidate)
+                        || @file_exists($uploadsDir . DIRECTORY_SEPARATOR . $candidate));
                 if ($onDisk) continue;
                 $taken->execute(array_merge([$candidate], $ids));
                 if ((int) $taken->fetchColumn() > 0) continue;
@@ -378,6 +381,9 @@ final class ImgDownloadController extends Controller
             if ($old === '' || $old === $target) continue;
             if (@is_file($villaDir . DIRECTORY_SEPARATOR . $old)) {
                 $moves[] = [$villaDir . DIRECTORY_SEPARATOR . $old, $villaDir . DIRECTORY_SEPARATOR . $target];
+            }
+            if (@is_file($legacyDir . DIRECTORY_SEPARATOR . $old)) {
+                $moves[] = [$legacyDir . DIRECTORY_SEPARATOR . $old, $legacyDir . DIRECTORY_SEPARATOR . $target];
             }
             if (@is_file($uploadsDir . DIRECTORY_SEPARATOR . $old)) {
                 $sharedRoot->execute(array_merge([$old], $ids));
@@ -461,7 +467,8 @@ final class ImgDownloadController extends Controller
 
     /**
      * Tek fotografin orijinal dosyasi base64 olarak: { villaId, uploadId } -> { fileName, mime, data }.
-     * Dosya once uploads/property/{villaId}/, yoksa uploads/ ana dizininde aranir. Tarayici CDN'den CORS'a takilmasin diye.
+     * Dosya resizer'in baktigi yerlerde aranir (property/{villaId}, product/{villaId}, {villaId}, ana dizin, images).
+     * Tarayici CDN'den CORS'a takilmasin diye.
      *
      * @Get("file")
      */
@@ -476,9 +483,18 @@ final class ImgDownloadController extends Controller
         $name = basename(str_replace('\\', '/', trim((string) $stmt->fetchColumn())));
         if ($name === '') throw new HttpException('Fotograf bulunamadi.', 'NOT_FOUND', 404);
 
+        // Resizer ile ayni arama sirasi: property/{id} (30.10.2026 sonrasi), product/{id} (oncesi), eski {id}/,
+        // uploads/ ana dizini ve images/. Biri eksik olunca sitede gorunen foto panelden indirilemiyordu.
         $dir = Uploads::dir();
         $path = null;
-        foreach ([$dir . DIRECTORY_SEPARATOR . 'property' . DIRECTORY_SEPARATOR . $villaId . DIRECTORY_SEPARATOR . $name, $dir . DIRECTORY_SEPARATOR . $name] as $candidate) {
+        $candidates = [
+            $dir . DIRECTORY_SEPARATOR . 'property' . DIRECTORY_SEPARATOR . $villaId . DIRECTORY_SEPARATOR . $name,
+            $dir . DIRECTORY_SEPARATOR . 'product' . DIRECTORY_SEPARATOR . $villaId . DIRECTORY_SEPARATOR . $name,
+            $dir . DIRECTORY_SEPARATOR . $villaId . DIRECTORY_SEPARATOR . $name,
+            $dir . DIRECTORY_SEPARATOR . $name,
+            $dir . DIRECTORY_SEPARATOR . 'images' . DIRECTORY_SEPARATOR . $name,
+        ];
+        foreach ($candidates as $candidate) {
             if (is_file($candidate)) {
                 $path = $candidate;
                 break;

@@ -71,7 +71,8 @@ final class ReservationsController extends Controller
 
         // Filtreler
         $promosyon  = $this->p('promosyon');
-        $villaId  = $this->p('villa');
+        // Coklu villa secimi "12,34" gelir: herhangi biri eslesen rezervasyonlar listelenir (IN).
+        $villaId  = $this->safeIntList($this->p('villa'));
         $musteriAra = $this->p('musteri') !== '' ? $this->p('musteri') : $this->p('kelime');
 
         $rezTarih1   = $this->parseTrDate($this->p('rezTarih1'));
@@ -188,8 +189,7 @@ final class ReservationsController extends Controller
         }
 
         if ($villaId !== '') {
-            $where[] = "homes.id=:villaId";
-            $params[':villaId'] = $villaId;
+            $where[] = "homes.id IN ($villaId)";
         }
         if ($acenta !== '') {
             $where[] = "kayitlar.satis_kanallari_id IN ($acenta)";
