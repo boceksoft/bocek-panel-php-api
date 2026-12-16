@@ -19,7 +19,7 @@ final class HomesExtraFields
     /**
      * Alan katalogu. Anahtar = homes kolonu (per_site ise site soneki eklenir).
      * type: text | textarea | number | select | bool | multiselect
-     * group: genel | takip | detay | fiyat | konum | kurallar (frontend'de hangi sekmede gosterilecegi)
+     * group: genel | takip | detay | fiyat | konum | kurallar | dahil | haric (frontend'de hangi sekmede / kartta gosterilecegi)
      * relation: homes kolonu yerine iliski tablosu (deger virgullu id listesi; bkz. relationValues/saveRelations)
      * format: hash ise multiselect homes kolonunda "1# 2# 3" bicimindedir (frontend'e "1,2,3" gider, kayitta geri cevrilir)
      * addable: ilan ekraninda "+" ile yeni secenek eklenebilir; deger PriceIncludesController kind'i (included | excluded)
@@ -83,7 +83,7 @@ final class HomesExtraFields
             'fiyata_dahilolmayan' => [
                 'label' => 'Fiyata Dahil Olmayanlar',
                 'type' => 'multiselect',
-                'group' => 'dahil',
+                'group' => 'haric',
                 'format' => 'hash',
                 'options_source' => 'dahilOlmayanlar',
                 'addable' => 'excluded',

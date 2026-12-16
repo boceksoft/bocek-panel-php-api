@@ -67,6 +67,11 @@ return [
     // Villa Kiralama > Config ekranindan degistirilir.
     'destinations_short_description' => false,
 
+    // true: Ilanlar > Kategoriler detayinda "Kategori Ikonu" yukleme alani gosterilir (SVG/PNG/WEBP/JPEG); dosya uploads/
+    // kokune kaydedilir, adi tip.icon kolonuna yazilir (site ana sayfa kategori kutucuklari ve hikayeler bunu kullanir).
+    // false (varsayilan): alan yok. Villa Kiralama > Config ekranindan degistirilir.
+    'categories_icon_upload' => false,
+
     // true (varsayilan): SEO bolumlerinde "Anahtar Kelimeler" (meta keywords) alani gosterilir ve SEO puanina sayilir.
     // false: alan panelde hic yokmus gibi davranir: ilan / bolge / kategori / sayfa / blog SEO bolumlerinde ve toplu
     // duzenlemede gosterilmez, SEO puanina (homes.seo_yuzdesi, bkz. src/Support/HomesSeoScore.php) ve tamamlanma
@@ -594,6 +599,7 @@ return [
         'homes_image_property_urls' => 'bool',
         'destinations_image_upload' => 'bool',
         'destinations_short_description' => 'bool',
+        'categories_icon_upload' => 'bool',
         'seo_meta_keywords' => 'bool',
         'faq_management' => 'bool',
         'promotion_code_homes' => 'bool',
