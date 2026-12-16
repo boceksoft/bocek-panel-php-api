@@ -102,6 +102,9 @@ final class CategoriesController extends Controller
         $this->response->success([
             'categories' => $this->buildCategoryTree($categories),
             'image_base' => $this->imageBase(),
+            // Panel kategori ikonu yukleme alanini sadece bu true ise gosterir (config categories_icon_upload).
+            // tip.icon ham haliyle doner (dosya adi); sitedeki mevcut degerler bozulmasin diye URL'ye cevrilmez.
+            'icon_upload' => !empty($this->app['categories_icon_upload']),
         ]);
     }
 
@@ -323,7 +326,7 @@ final class CategoriesController extends Controller
     {
         $id = (int) $this->request->input('id', 0);
         $field = (string) $this->request->input('field', '');
-        if ($id <= 0 || !in_array($field, ['resim', 'kapak'], true)) {
+        if ($id <= 0 || !in_array($field, $this->imageFields(), true)) {
             throw new \App\Core\HttpException('Gecersiz kategori veya gorsel alani.', 'VALIDATION', 422);
         }
         if (!isset($_FILES['image']) || $_FILES['image']['error'] !== UPLOAD_ERR_OK) {
@@ -336,8 +339,13 @@ final class CategoriesController extends Controller
         // fileinfo eklentisi kapali sunucularda getimagesize'a duser.
         $mime = Uploads::imageMime((string) $_FILES['image']['tmp_name']);
         $extensions = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp'];
+        // Ikon SVG de olabilir; icinde script/olay ozniteligi olan SVG reddedilir.
+        if ($field === 'icon' && $this->isSafeSvg((string) $_FILES['image']['tmp_name'], (string) ($_FILES['image']['name'] ?? ''))) {
+            $mime = 'image/svg+xml';
+            $extensions[$mime] = 'svg';
+        }
         if (!isset($extensions[$mime])) {
-            throw new \App\Core\HttpException('Sadece JPEG, PNG ve WEBP formatlari desteklenmektedir.', 'INVALID_FILE_TYPE', 400);
+            throw new \App\Core\HttpException($field === 'icon' ? 'Sadece SVG, PNG, WEBP ve JPEG formatlari desteklenmektedir.' : 'Sadece JPEG, PNG ve WEBP formatlari desteklenmektedir.', 'INVALID_FILE_TYPE', 400);
         }
 
         try {
@@ -378,7 +386,7 @@ final class CategoriesController extends Controller
     {
         $id = (int) $this->request->input('id', 0);
         $field = (string) $this->request->input('field', '');
-        if ($id <= 0 || !in_array($field, ['resim', 'kapak'], true)) {
+        if ($id <= 0 || !in_array($field, $this->imageFields(), true)) {
             throw new \App\Core\HttpException('Gecersiz kategori veya gorsel alani.', 'VALIDATION', 422);
         }
 
@@ -395,8 +403,8 @@ final class CategoriesController extends Controller
 
         $fileDeleted = false;
         if ($filename !== '') {
-            $used = $pdo->prepare('SELECT COUNT(*) FROM dbo.tip WHERE CAST(resim AS nvarchar(4000)) = :name1 OR CAST(kapak AS nvarchar(4000)) = :name2');
-            $used->execute([':name1' => $filename, ':name2' => $filename]);
+            $used = $pdo->prepare('SELECT COUNT(*) FROM dbo.tip WHERE CAST(resim AS nvarchar(4000)) = :name1 OR CAST(kapak AS nvarchar(4000)) = :name2 OR CAST(icon AS nvarchar(4000)) = :name3');
+            $used->execute([':name1' => $filename, ':name2' => $filename, ':name3' => $filename]);
             $path = $this->uploadsDir() . DIRECTORY_SEPARATOR . $filename;
             if ((int) $used->fetchColumn() === 0 && is_file($path)) {
                 $fileDeleted = @unlink($path);
@@ -404,6 +412,25 @@ final class CategoriesController extends Controller
         }
 
         $this->response->success(['message' => 'Gorsel silindi', 'fileDeleted' => $fileDeleted]);
+    }
+
+    // Yuklenebilen gorsel kolonlari; icon sadece config categories_icon_upload acikken.
+    private function imageFields(): array
+    {
+        return !empty($this->app['categories_icon_upload']) ? ['resim', 'kapak', 'icon'] : ['resim', 'kapak'];
+    }
+
+    private function isSafeSvg(string $path, string $originalName): bool
+    {
+        if (strtolower(pathinfo($originalName, PATHINFO_EXTENSION)) !== 'svg') {
+            return false;
+        }
+        $content = @file_get_contents($path, false, null, 0, 512 * 1024);
+        if (!is_string($content) || stripos($content, '<svg') === false) {
+            return false;
+        }
+
+        return preg_match('#<script|\son[a-z]+\s*=|javascript:|<foreignObject|<iframe|<embed|<object#i', $content) !== 1;
     }
 
     private function uploadsDir(): string
