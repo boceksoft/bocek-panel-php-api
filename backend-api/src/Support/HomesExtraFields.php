@@ -21,6 +21,8 @@ final class HomesExtraFields
      * type: text | textarea | number | select | bool | multiselect
      * group: genel | takip | detay | fiyat | konum | kurallar (frontend'de hangi sekmede gosterilecegi)
      * relation: homes kolonu yerine iliski tablosu (deger virgullu id listesi; bkz. relationValues/saveRelations)
+     * format: hash ise multiselect homes kolonunda "1# 2# 3" bicimindedir (frontend'e "1,2,3" gider, kayitta geri cevrilir)
+     * addable: ilan ekraninda "+" ile yeni secenek eklenebilir; deger PriceIncludesController kind'i (included | excluded)
      *
      * @return array<string,array<string,mixed>>
      */
@@ -69,6 +71,23 @@ final class HomesExtraFields
             'harita' => ['label' => 'Sitede haritayı kullan', 'type' => 'bool', 'group' => 'konum'],
             // Panel: rules tablosundan onay kutulari, secilenler rulesHomes (rulesId, homesId).
             'takvim_kurallari' => ['label' => 'Takvim Kuralları', 'type' => 'multiselect', 'group' => 'kurallar', 'relation' => 'ruleshomes'],
+            // Eski panel: dahilOlanlar / dahilOlmayanlar onay kutulari, secilenler homes.fiyata_dahil / fiyata_dahilolmayan ("1# 2# 3").
+            'fiyata_dahil' => [
+                'label' => 'Fiyata Dahil Olanlar',
+                'type' => 'multiselect',
+                'group' => 'dahil',
+                'format' => 'hash',
+                'options_source' => 'dahilOlanlar',
+                'addable' => 'included',
+            ],
+            'fiyata_dahilolmayan' => [
+                'label' => 'Fiyata Dahil Olmayanlar',
+                'type' => 'multiselect',
+                'group' => 'dahil',
+                'format' => 'hash',
+                'options_source' => 'dahilOlmayanlar',
+                'addable' => 'excluded',
+            ],
         ];
     }
 
@@ -188,6 +207,9 @@ final class HomesExtraFields
             if (isset($field['hint'])) {
                 $definition['hint'] = $field['hint'];
             }
+            if (isset($field['addable'])) {
+                $definition['addable'] = $field['addable'];
+            }
             if (is_array($options)) {
                 $definition['options'] = $options;
             }
@@ -227,6 +249,10 @@ final class HomesExtraFields
             }
 
             $raw = $lowerHome[$column];
+            if (($field['format'] ?? '') === 'hash') {
+                $values[$key] = implode(',', self::idList(str_replace('#', ',', (string) $raw)));
+                continue;
+            }
             if ($field['type'] === 'bool') {
                 $values[$key] = self::truthy($raw) ? '1' : '0';
                 continue;
@@ -280,6 +306,11 @@ final class HomesExtraFields
             }
 
             $value = $value === null ? '' : trim((string) $value);
+            if (($field['format'] ?? '') === 'hash') {
+                // "1,2,3" -> "1# 2# 3" (eski panelin yazdigi bicim)
+                $updates[self::column($key, $field, $suffix)] = implode('# ', self::idList($value));
+                continue;
+            }
             if ($field['type'] === 'bool') {
                 $value = self::truthy($value) ? 1 : 0;
             } elseif ($field['type'] === 'number') {
@@ -467,6 +498,20 @@ final class HomesExtraFields
                 return $options;
             }
 
+            if ($source === 'dahilOlanlar' || $source === 'dahilOlmayanlar') {
+                // Fiyata dahil olanlar / olmayanlar: siralama, sonra baslik (pasifler de listelenir; secili olan kaybolmasin)
+                $options = [];
+                $stmt = $pdo->query(
+                    'SELECT id, baslik FROM dbo.' . $source . ' ORDER BY ISNULL(siralama, 2147483647) ASC, baslik ASC'
+                );
+                foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+                    $title = trim((string) ($row['baslik'] ?? ''));
+                    $options[] = ['value' => (string) (int) ($row['id'] ?? 0), 'label' => $title !== '' ? $title : '#' . (int) ($row['id'] ?? 0)];
+                }
+
+                return $options;
+            }
+
             if ($source === 'isitma') {
                 // Panel: "Yok" + isitma tablosu; deger olarak baslik yazilir.
                 $options = [['value' => 'Yok', 'label' => 'Yok']];
@@ -576,6 +621,7 @@ final class HomesExtraFields
 
         $ids = [];
         foreach ($value as $item) {
+            $item = is_string($item) ? trim($item) : $item;
             if (is_numeric($item) && (int) $item > 0) {
                 $ids[(int) $item] = (int) $item;
             }

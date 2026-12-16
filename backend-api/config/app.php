@@ -91,6 +91,8 @@ return [
     // takvimadi, orj_ad, ekstra, rez_takibi, rez_takip_yeri, rez_takip_yeri_adi, oda_sayisi, m2, kat_sayisi,
     // isitma, klima, otopark, internet, sadece_bizde, kur, fiyat_notu (site sonekli), takvimNotu (site sonekli), harita,
     // takvim_kurallari (rules -> rulesHomes).
+    // fiyata_dahil / fiyata_dahilolmayan (dahilOlanlar / dahilOlmayanlar -> homes kolonu "1# 2# 3"; ilan ekraninda "+" ile
+    // yeni madde eklenir: /price-includes).
     // homes'ta kolonu olmayan alan secilse de gosterilmez/yazilmaz.
     'homes_extra_fields' => [],
 
