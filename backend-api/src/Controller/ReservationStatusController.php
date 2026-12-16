@@ -681,7 +681,11 @@ final class ReservationStatusController extends Controller
             if ($approvedOn !== null) {
                 $this->setStatus($pdo, $id, 3);
 
-                $stmt = $pdo->prepare('UPDATE kayitlar SET onaylanmaTarihi = :onaylanmaTarihi WHERE id = :id');
+                // Onay tarihi ilk onayda bir kez yazılır: açığa alınıp yeniden onaylanan kayıtta kaymaz.
+                // Bazı sitelerde kolon date: ISNULL(kolon, '') 1900-01-01 verir, o yüzden IS NULL ayrı kontrol edilir.
+                // Elle düzeltme rezervasyon detayından (onay tarihi alanı) yapılır.
+                $stmt = $pdo->prepare("UPDATE kayitlar SET onaylanmaTarihi = :onaylanmaTarihi
+                    WHERE id = :id AND (onaylanmaTarihi IS NULL OR LTRIM(RTRIM(CONVERT(varchar(30), onaylanmaTarihi))) = '')");
                 $stmt->execute([':onaylanmaTarihi' => $approvedOn, ':id' => $id]);
             }
 
