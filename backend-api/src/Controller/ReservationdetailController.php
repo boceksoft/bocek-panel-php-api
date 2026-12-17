@@ -1883,7 +1883,23 @@ final class ReservationdetailController extends Controller
             'eskiGorevli' => trim((string) ($reservation['gorevli'] ?? '')),
             // Yeni kolonlar (setup/collums) bu sitede var mı.
             'gorevliKolonlariVar' => array_key_exists('gorevliKullaniciId', $reservation),
+            // Onay tarihi (ISNULL(onaylanmaTarihi2, onaylanmaTarihi)) YYYY-MM-DD; yazma: reservation-operations/onay-tarihi.
+            'onayTarihi' => $this->approvalDateValue($reservation['onaytarihi'] ?? null),
         ];
+    }
+
+    /** fetchReservation onaytarihi (date) -> 'YYYY-MM-DD' ya da null. */
+    private function approvalDateValue($value): ?string
+    {
+        if ($value instanceof \DateTimeInterface) {
+            return $value->format('Y-m-d');
+        }
+        $text = trim((string) ($value ?? ''));
+        if ($text === '' || !preg_match('/^(\d{4})-(\d{2})-(\d{2})/', $text, $m) || $m[1] === '1900') {
+            return null;
+        }
+
+        return $m[1] . '-' . $m[2] . '-' . $m[3];
     }
 
     /**

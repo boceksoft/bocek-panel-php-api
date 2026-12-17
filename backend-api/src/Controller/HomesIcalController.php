@@ -9,16 +9,22 @@ use PDO;
 
 /*
  * Ilan takvimindeki iCal baglantisi (eski panel: calendar.asp > "Ical Url" formu, calendarajax.asp urlDuzenle / urlDoldur).
+ *   GET  /homes-ical/list  iCal linki kayitli villalar (arama + sayfalama)
  *   GET  /homes-ical?id=   homes.ical, homes.ical_gecelik, disa aktarma linki, Kiralama Takvimi baglantisi
  *   POST /homes-ical       homes.ical ve homes.ical_gecelik'i kaydeder
  *   POST /homes-ical/sync  sitedeki /ical/icalsync.php?id= betigini calistirir (eski panel: "Ice Aktar")
  *   POST /homes-ical/key   disa aktarma anahtari yoksa dbo.IcalKeys'e yazar (link: {site}/ics/{AccessKey}.ics)
+ *   POST /homes-ical/apply iCal etkinliklerini dolu tablosuna (ical = 1) fark olarak uygular (Natsisa.Worker.Ical cagirir)
  *
- * iCal'in okunup dolu tablosuna yazilmasi ve .ics dosyasinin uretilmesi sitede kalir; burada yeniden yazilmaz.
+ * iCal'i indirip okumak Natsisa.Worker.Ical'dadir; burada yalnizca gelen etkinlikler dolu'ya uygulanir.
+ * .ics disa aktarma dosyasinin uretilmesi sitede kalir.
  * Kiralama Takvimi'ne bagli villalarda (KiralamaTakvimi.CalendarHomes) iCal kullanilamaz: kaydetme ve ice aktarma reddedilir.
  */
 final class HomesIcalController extends Controller
 {
+    /** /apply'da etkinlik sayisi siniri (bir villa takviminde makul ust sinir). */
+    private const MAX_ICAL_EVENTS = 3000;
+
     /**
      * Villanin iCal ayarlari.
      *
@@ -62,6 +68,98 @@ final class HomesIcalController extends Controller
             'calendar_estate_id' => $estateId,
             'kiralama_takvimi' => $estateId !== null,
         ]);
+    }
+
+    /**
+     * iCal linki kayitli (ice aktarilan) villalarin listesi.
+     *
+     * @Get("list")
+     * @query search string Villa adi, ID veya iCal linki icinde arama
+     * @query page int Sayfa numarasi (varsayilan: 1)
+     * @query per_page int Sayfa basi kayit (varsayilan: 50, en fazla 500)
+     */
+    public function list(): void
+    {
+        $pdo = $this->db->pdo();
+        $page = max(1, (int) $this->request->query('page', 1));
+        $perPage = max(1, min(500, (int) $this->request->query('per_page', 50)));
+        $offset = ($page - 1) * $perPage;
+        $meta = ['total' => 0, 'page' => $page, 'per_page' => $perPage, 'total_pages' => 0];
+
+        if (!$this->columnExists($pdo, 'homes', 'ical')) {
+            $this->response->success(['supported' => false, 'items' => [], 'meta' => $meta]);
+
+            return;
+        }
+
+        $hasGecelik = $this->columnExists($pdo, 'homes', 'ical_gecelik');
+        $hasAktif = $this->columnExists($pdo, 'homes', 'aktif');
+        $hasKt = $pdo->query("SELECT OBJECT_ID('KiralamaTakvimi.CalendarHomes', 'U')")->fetchColumn() !== null;
+
+        $where = [
+            "LTRIM(RTRIM(ISNULL(CONVERT(nvarchar(max), h.ical), ''))) <> ''",
+            $this->homesNotDeletedSql($pdo, 'h'),
+        ];
+        $params = [];
+        $search = trim((string) $this->request->query('search', ''));
+        if ($search !== '') {
+            $where[] = '(CONVERT(nvarchar(500), h.baslik) LIKE :s1 OR CONVERT(nvarchar(max), h.ical) LIKE :s2'
+                . (ctype_digit($search) ? ' OR h.id = :sid' : '') . ')';
+            $params[':s1'] = '%' . $search . '%';
+            $params[':s2'] = '%' . $search . '%';
+            if (ctype_digit($search)) {
+                $params[':sid'] = (int) $search;
+            }
+        }
+
+        $sql = 'SELECT COUNT(*) OVER() AS totalCount, h.id, '
+            . $this->homeTitleSql('h', 'h.baslik') . ' AS name, '
+            . "LTRIM(RTRIM(CONVERT(nvarchar(max), h.ical))) AS ical, "
+            . ($hasGecelik ? 'CASE WHEN h.ical_gecelik = 1 THEN 1 ELSE 0 END' : '0') . ' AS ical_gecelik, '
+            . ($hasAktif ? 'CASE WHEN h.aktif = 1 THEN 1 ELSE 0 END' : '1') . ' AS aktif, '
+            . ($hasKt ? 'kt.EstateId' : 'NULL') . ' AS estate_id '
+            . 'FROM homes h '
+            . ($hasKt ? 'OUTER APPLY (SELECT TOP 1 EstateId FROM KiralamaTakvimi.CalendarHomes WHERE homesId = h.id) kt ' : '')
+            . 'WHERE ' . implode(' AND ', $where)
+            . " ORDER BY h.id DESC OFFSET {$offset} ROWS FETCH NEXT {$perPage} ROWS ONLY";
+
+        $stmt = $pdo->prepare($sql);
+        foreach ($params as $key => $value) {
+            $stmt->bindValue($key, $value, is_int($value) ? PDO::PARAM_INT : PDO::PARAM_STR);
+        }
+        $stmt->execute();
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+        $total = 0;
+        if ($rows !== []) {
+            $total = (int) $rows[0]['totalCount'];
+        } elseif ($page > 1) {
+            // Son sayfanin otesi istendiginde toplam yine dogru donsun.
+            $count = $pdo->prepare('SELECT COUNT(*) FROM homes h WHERE ' . implode(' AND ', $where));
+            foreach ($params as $key => $value) {
+                $count->bindValue($key, $value, is_int($value) ? PDO::PARAM_INT : PDO::PARAM_STR);
+            }
+            $count->execute();
+            $total = (int) $count->fetchColumn();
+        }
+
+        $items = [];
+        foreach ($rows as $row) {
+            $estateId = (int) ($row['estate_id'] ?? 0);
+            $items[] = [
+                'id' => (int) $row['id'],
+                'name' => trim((string) ($row['name'] ?? '')),
+                'ical_url' => (string) ($row['ical'] ?? ''),
+                'gecelik' => (int) $row['ical_gecelik'] === 1,
+                'aktif' => (int) $row['aktif'] === 1,
+                'calendar_estate_id' => $estateId > 0 ? $estateId : null,
+                'kiralama_takvimi' => $estateId > 0,
+            ];
+        }
+
+        $meta['total'] = $total;
+        $meta['total_pages'] = (int) ceil($total / $perPage);
+        $this->response->success(['supported' => true, 'items' => $items, 'meta' => $meta]);
     }
 
     /**
@@ -204,6 +302,253 @@ final class HomesIcalController extends Controller
             'created' => $created,
             'export_url' => $this->siteDomain() . '/ics/' . $key . '.ics',
         ]);
+    }
+
+    /**
+     * iCal etkinliklerini villanin dolu satirlarina (ical = 1, durum = 3) uygular (eski site: ical/icalSync.php).
+     *
+     * Eski betik her calismada tum ical satirlarini silip yeniden ekliyordu. Burada once iki hash karsilastirilir:
+     * hedef (gelen etkinliklerden uretilen satirlar) ve mevcut (dolu'daki ical satirlari). Esitse hicbir sey yazilmaz;
+     * degilse yalnizca fark uygulanir: olmayan tarih araliklari eklenir, kalkanlar silinir, basligi degisenler guncellenir.
+     *
+     * source_hash: worker'in gonderdigi etkinliklerin hash'i. Satirlar "start|end|summary" olarak gelen sirayla "\n" ile
+     * birlestirilip SHA-256 alinir; gonderilen hash ile uyusmazsa istek reddedilir (iki taraf ayni veriyi hash'liyor mu).
+     *
+     * Tarih donusumu eski betikle aynidir: deger Europe/Istanbul yerel saati kabul edilip UTC gunune cevrilir,
+     * "Gecelik olarak kapat" kapaliysa 1 gun eklenir (VALUE=DATE degerlerinde sonuc: iCal'deki gunun kendisi;
+     * gecelik aciksa bir gun oncesi).
+     *
+     * @Post("apply")
+     * @body id int required Emlak kimligi
+     * @body events array required [{ start: "20250101" | "20250101T140000Z", end: ..., summary: string }]
+     * @body hash string Etkinliklerin SHA-256 hash'i (gonderilirse dogrulanir)
+     * @body dry_run bool true: farki hesaplar, yazmaz
+     */
+    public function apply(): void
+    {
+        $id = $this->homeId((int) $this->request->input('id', 0));
+        $pdo = $this->db->pdo();
+        $this->assertHome($pdo, $id);
+        $this->assertNotKiralamaTakvimi($pdo, $id);
+
+        if (!$this->columnExists($pdo, 'homes', 'ical') || !$this->columnExists($pdo, 'dolu', 'ical')) {
+            throw new HttpException('Bu sitede homes.ical / dolu.ical kolonu yok; iCal kullanılamaz.', 'NOT_SUPPORTED', 422);
+        }
+        $hasGecelik = $this->columnExists($pdo, 'homes', 'ical_gecelik');
+        $stmt = $pdo->prepare("SELECT ISNULL(CONVERT(nvarchar(max), ical), '') AS ical"
+            . ($hasGecelik ? ', CASE WHEN ical_gecelik = 1 THEN 1 ELSE 0 END AS ical_gecelik' : ', 0 AS ical_gecelik')
+            . ' FROM homes WHERE id = :id');
+        $stmt->execute([':id' => $id]);
+        $home = $stmt->fetch(PDO::FETCH_ASSOC) ?: [];
+        if (trim((string) ($home['ical'] ?? '')) === '') {
+            throw new HttpException('Villanın iCal linki boş.', 'VALIDATION', 422);
+        }
+        $gecelik = (int) ($home['ical_gecelik'] ?? 0) === 1;
+        $dryRun = filter_var($this->request->input('dry_run', false), FILTER_VALIDATE_BOOLEAN);
+
+        $events = $this->request->input('events', null);
+        if (!is_array($events)) {
+            throw new HttpException('events dizisi gönderilmeli.', 'VALIDATION', 422);
+        }
+        if (count($events) > self::MAX_ICAL_EVENTS) {
+            throw new HttpException('En fazla ' . self::MAX_ICAL_EVENTS . ' etkinlik gönderilebilir.', 'VALIDATION', 422);
+        }
+
+        // Gelen etkinliklerin hash'i (worker ile ayni kural).
+        $sourceLines = [];
+        foreach ($events as $index => $event) {
+            if (!is_array($event)) {
+                throw new HttpException('events[' . $index . '] nesne olmalı.', 'VALIDATION', 422);
+            }
+            $sourceLines[] = (string) ($event['start'] ?? '') . '|' . (string) ($event['end'] ?? '') . '|'
+                . (string) ($event['summary'] ?? '');
+        }
+        $sourceHash = hash('sha256', implode("\n", $sourceLines));
+        $sentHash = strtolower(trim((string) $this->request->input('hash', '')));
+        if ($sentHash !== '' && !hash_equals($sourceHash, $sentHash)) {
+            throw new HttpException('Etkinlik hash\'i uyuşmuyor.', 'HASH_MISMATCH', 422);
+        }
+
+        // Hedef satirlar: tarih|tarih2 anahtari, ayni aralik iki kez gelirse ilki kalir.
+        $musteriLength = $this->doluMusteriLength($pdo);
+        $target = [];
+        $skipped = 0;
+        foreach ($events as $event) {
+            $start = $this->icalDay((string) ($event['start'] ?? ''), $gecelik);
+            $end = $this->icalDay((string) ($event['end'] ?? ''), $gecelik);
+            if ($start === null || $end === null || $end < $start) {
+                $skipped++;
+                continue;
+            }
+            $key = $start . '|' . $end;
+            if (!isset($target[$key])) {
+                $target[$key] = [
+                    'tarih' => $start,
+                    'tarih2' => $end,
+                    'musteri' => $this->icalSummary((string) ($event['summary'] ?? ''), $musteriLength),
+                ];
+            }
+        }
+
+        $pdo->beginTransaction();
+        try {
+            // Ayni villaya ayni anda iki uygulama gelirse ikincisi birincinin bitmesini bekler.
+            $stmt = $pdo->prepare(
+                'SELECT id, CONVERT(char(10), tarih, 23) AS tarih, CONVERT(char(10), tarih2, 23) AS tarih2,'
+                . " LTRIM(RTRIM(ISNULL(CONVERT(nvarchar(max), musteri), ''))) AS musteri"
+                . ' FROM dbo.dolu WITH (UPDLOCK, HOLDLOCK) WHERE emlak = :id AND ical = 1 ORDER BY id'
+            );
+            $stmt->execute([':id' => $id]);
+            $current = [];
+            $deleteIds = [];
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+                $key = $row['tarih'] . '|' . $row['tarih2'];
+                if (isset($current[$key]) || !isset($target[$key])) {
+                    $deleteIds[] = ['id' => (int) $row['id'], 'tarih' => $row['tarih'], 'tarih2' => $row['tarih2'],
+                        'musteri' => (string) $row['musteri']];
+                    continue;
+                }
+                $current[$key] = ['id' => (int) $row['id'], 'tarih' => $row['tarih'], 'tarih2' => $row['tarih2'],
+                    'musteri' => (string) $row['musteri']];
+            }
+
+            $currentHash = $this->doluRowsHash(array_merge(array_values($current), $deleteIds));
+            $targetHash = $this->doluRowsHash(array_values($target));
+
+            $insert = [];
+            $update = [];
+            foreach ($target as $key => $row) {
+                if (!isset($current[$key])) {
+                    $insert[] = $row;
+                } elseif ($current[$key]['musteri'] !== $row['musteri']) {
+                    $update[] = ['id' => $current[$key]['id']] + $row;
+                }
+            }
+            $changed = $currentHash !== $targetHash;
+
+            if ($changed && !$dryRun) {
+                $delete = $pdo->prepare('DELETE FROM dbo.dolu WHERE id = :id AND emlak = :emlak AND ical = 1');
+                foreach ($deleteIds as $row) {
+                    $delete->execute([':id' => $row['id'], ':emlak' => $id]);
+                }
+                $set = $pdo->prepare('UPDATE dbo.dolu SET musteri = :musteri WHERE id = :id AND emlak = :emlak AND ical = 1');
+                foreach ($update as $row) {
+                    $set->execute([':musteri' => $row['musteri'], ':id' => $row['id'], ':emlak' => $id]);
+                }
+                $hasCreatedOn = $this->columnExists($pdo, 'dolu', 'createdOn');
+                $add = $pdo->prepare(
+                    'INSERT INTO dbo.dolu (emlak, tarih, tarih2, musteri, durum, ical' . ($hasCreatedOn ? ', createdOn' : '')
+                    . ') VALUES (:emlak, :tarih, :tarih2, :musteri, 3, 1' . ($hasCreatedOn ? ', GETDATE()' : '') . ')'
+                );
+                foreach ($insert as $row) {
+                    $add->execute([':emlak' => $id, ':tarih' => $row['tarih'], ':tarih2' => $row['tarih2'],
+                        ':musteri' => $row['musteri']]);
+                }
+            }
+            // Eski betigin 6 saatlik zamanlayicisi bu villayi yeni guncellenmis saysin.
+            if (!$dryRun && $this->columnExists($pdo, 'homes', 'ical_trigger_date')) {
+                $pdo->prepare('UPDATE homes SET ical_trigger_date = GETDATE() WHERE id = :id')->execute([':id' => $id]);
+            }
+            $dryRun ? $pdo->rollBack() : $pdo->commit();
+        } catch (HttpException $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        } catch (\Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw new HttpException('iCal tarihleri uygulanamadı: ' . $e->getMessage(), 'DB_UPDATE_FAILED', 500);
+        }
+
+        if ($changed && !$dryRun) {
+            $this->markHtmlCacheHome($id);
+        }
+
+        $strip = function (array $rows): array {
+            return array_map(function (array $row): array {
+                return ['tarih' => $row['tarih'], 'tarih2' => $row['tarih2'], 'musteri' => $row['musteri']];
+            }, $rows);
+        };
+        $this->response->success([
+            'id' => $id,
+            'dry_run' => $dryRun,
+            'changed' => $changed,
+            'gecelik' => $gecelik,
+            'source_hash' => $sourceHash,
+            'current_hash' => $currentHash,
+            'target_hash' => $targetHash,
+            'events' => count($events),
+            'skipped' => $skipped,
+            'inserted' => $changed ? $strip($insert) : [],
+            'updated' => $changed ? $strip($update) : [],
+            'deleted' => $changed ? $strip($deleteIds) : [],
+        ]);
+    }
+
+    /**
+     * iCal tarih degeri (YYYYMMDD veya YYYYMMDDTHHMMSS[Z]) -> dolu gunu (Y-m-d). Eski betik:
+     * gmdate("Y-m-d", mktime(yerel)) + (gecelik ? 0 : 1) gun; sunucu saat dilimi Europe/Istanbul kabul edilir.
+     */
+    private function icalDay(string $value, bool $gecelik): ?string
+    {
+        if (preg_match('/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})Z?)?$/', trim($value), $m) !== 1) {
+            return null;
+        }
+        if (!checkdate((int) $m[2], (int) $m[3], (int) $m[1]) || (int) $m[1] <= 1970) {
+            return null;
+        }
+        $local = new \DateTime(
+            sprintf('%s-%s-%s %s:%s:%s', $m[1], $m[2], $m[3], $m[4] ?? '00', $m[5] ?? '00', $m[6] ?? '00'),
+            new \DateTimeZone('Europe/Istanbul')
+        );
+        $day = new \DateTime($local->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d'), new \DateTimeZone('UTC'));
+        if (!$gecelik) {
+            $day->modify('+1 day');
+        }
+
+        return $day->format('Y-m-d');
+    }
+
+    /** Baslik: tek satir, bosluklar sadelesmis, dolu.musteri uzunluguna kirpilmis. */
+    private function icalSummary(string $summary, int $length): string
+    {
+        $summary = trim(preg_replace('/\s+/u', ' ', $summary) ?? '');
+        if ($length > 0) {
+            $summary = function_exists('mb_substr') ? mb_substr($summary, 0, $length) : substr($summary, 0, $length);
+        }
+
+        return trim($summary);
+    }
+
+    /** dolu.musteri karakter uzunlugu; max / bilinmiyorsa 0 (kirpma yok). */
+    private function doluMusteriLength(PDO $pdo): int
+    {
+        $stmt = $pdo->prepare(
+            "SELECT CHARACTER_MAXIMUM_LENGTH FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = 'dbo'"
+            . " AND TABLE_NAME = 'dolu' AND COLUMN_NAME = 'musteri'"
+        );
+        $stmt->execute();
+        $length = (int) $stmt->fetchColumn();
+
+        return $length > 0 ? $length : 0;
+    }
+
+    /**
+     * dolu satirlarinin sirasiz hash'i: "tarih|tarih2|musteri" satirlari siralanip "\n" ile birlestirilir.
+     *
+     * @param array<int,array<string,mixed>> $rows
+     */
+    private function doluRowsHash(array $rows): string
+    {
+        $lines = [];
+        foreach ($rows as $row) {
+            $lines[] = $row['tarih'] . '|' . $row['tarih2'] . '|' . $row['musteri'];
+        }
+        sort($lines, SORT_STRING);
+
+        return hash('sha256', implode("\n", $lines));
     }
 
     /** dbo.IcalKeys'teki anahtar (birden fazlaysa en yenisi); tablo / kayit yoksa null. */

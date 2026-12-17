@@ -726,6 +726,259 @@ GO
 ";
     }
 
+    /**
+     * Tek seferlik betikler (backend-api/migrations/*.sql) ve bu sitede çalışma durumları.
+     * Kayıt tablosu dbo.natsisa_migrations yoksa oluşturulur (sadece bu tablo; başka şeye dokunmaz).
+     * Natsisa proxy'si sadece POST /setup/{actionName} çağırdığı için liste de POST.
+     *
+     * @Post("migrations")
+     */
+    public function migrations(): void
+    {
+        try {
+            $this->ensureMigrationTable();
+            $applied = $this->migrationRecords();
+        } catch (\PDOException $e) {
+            throw new HttpException('Betik kayit tablosu okunamadi.', 'MIGRATION_TABLE_FAILED', 500, $e);
+        }
+
+        $items = [];
+        foreach ($this->migrationFiles() as $name => $path) {
+            $checksum = sha1_file($path) ?: '';
+            $record = $applied[$name] ?? null;
+            $items[] = [
+                'name' => $name,
+                'description' => $this->migrationDescription($path),
+                'checksum' => $checksum,
+                'applied' => $record !== null && $record['applied_at'] !== null,
+                'applied_at' => $record['applied_at'] ?? null,
+                // Çalıştıktan sonra dosya değiştiyse ön yüz uyarır.
+                'changed' => $record !== null && $record['applied_at'] !== null
+                    && (string) $record['checksum'] !== '' && (string) $record['checksum'] !== $checksum,
+                'run_count' => $record !== null ? (int) $record['run_count'] : 0,
+                'last_run_at' => $record['last_run_at'] ?? null,
+                'last_status' => $record['last_status'] ?? null,
+                'last_error' => $record['last_error'] ?? null,
+                'duration_ms' => $record !== null && $record['duration_ms'] !== null ? (int) $record['duration_ms'] : null,
+            ];
+        }
+
+        $this->response->success([
+            'setup' => 'migrations',
+            'database' => $this->databaseName(),
+            'items' => $items,
+        ]);
+    }
+
+    /**
+     * Bir betiği bu sitede çalıştırır: POST /setup/migration-run?name=2026-12-16-ornek[&force=1]
+     * Daha önce başarıyla çalıştıysa force olmadan tekrar çalışmaz. Tüm betik tek transaction'dadır:
+     * hata olursa geri alınır ve hata kaydedilir.
+     *
+     * @Post("migration-run")
+     */
+    public function migrationRun(): void
+    {
+        $name = trim((string) $this->request->query('name', ''));
+        $name = preg_replace('/\.sql$/i', '', $name);
+        $force = in_array(strtolower((string) $this->request->query('force', '')), ['1', 'true'], true);
+
+        $files = $this->migrationFiles();
+        if ($name === '' || !preg_match('/^[A-Za-z0-9._-]+$/', $name) || !isset($files[$name])) {
+            throw new HttpException('Betik bulunamadi: ' . $name, 'MIGRATION_NOT_FOUND', 404);
+        }
+
+        $sql = file_get_contents($files[$name]);
+        if (!is_string($sql) || trim($sql) === '') {
+            throw new HttpException('Betik dosyasi bos: ' . $name, 'MIGRATION_EMPTY', 500);
+        }
+        $checksum = sha1($sql);
+
+        try {
+            $this->ensureMigrationTable();
+            $record = $this->migrationRecords()[$name] ?? null;
+        } catch (\PDOException $e) {
+            throw new HttpException('Betik kayit tablosu okunamadi.', 'MIGRATION_TABLE_FAILED', 500, $e);
+        }
+
+        if ($record !== null && $record['applied_at'] !== null && !$force) {
+            $this->response->success([
+                'setup' => 'migration-run',
+                'name' => $name,
+                'status' => 'already_applied',
+                'applied_at' => $record['applied_at'],
+            ]);
+            return;
+        }
+
+        if (function_exists('set_time_limit')) {
+            @set_time_limit(600);
+        }
+
+        $pdo = $this->db->pdo();
+        $started = microtime(true);
+        $affected = 0;
+        $error = null;
+
+        try {
+            $pdo->beginTransaction();
+            foreach ($this->splitSqlBatches($sql) as $batch) {
+                $result = $pdo->exec($batch);
+                if (is_int($result) && $result > 0) {
+                    $affected += $result;
+                }
+            }
+            $pdo->commit();
+        } catch (\Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            $error = $e->getMessage();
+        }
+
+        $durationMs = (int) round((microtime(true) - $started) * 1000);
+        $this->saveMigrationRecord($name, $checksum, $durationMs, $error);
+
+        if ($error !== null) {
+            throw new HttpException('Betik calistirilamadi (geri alindi): ' . mb_substr($error, 0, 500), 'MIGRATION_FAILED', 500);
+        }
+
+        $this->response->success([
+            'setup' => 'migration-run',
+            'name' => $name,
+            'database' => $this->databaseName(),
+            'status' => 'completed',
+            'forced' => $force && $record !== null && $record['applied_at'] !== null,
+            'affected_rows' => $affected,
+            'duration_ms' => $durationMs,
+        ]);
+    }
+
+    /**
+     * @return array<string,string> ad (uzantısız) => tam yol, ada göre sıralı
+     */
+    private function migrationFiles(): array
+    {
+        $dir = dirname(__DIR__, 2) . '/migrations';
+        $files = [];
+        foreach (glob($dir . '/*.sql') ?: [] as $path) {
+            $name = basename($path, '.sql');
+            if (preg_match('/^[A-Za-z0-9._-]+$/', $name)) {
+                $files[$name] = $path;
+            }
+        }
+        ksort($files, SORT_STRING);
+
+        return $files;
+    }
+
+    /** Dosyanın başındaki "--" yorum satırları açıklama olarak döner. */
+    private function migrationDescription(string $path): string
+    {
+        $lines = [];
+        $handle = @fopen($path, 'r');
+        if ($handle === false) {
+            return '';
+        }
+        while (($line = fgets($handle)) !== false) {
+            $line = trim($line);
+            if ($line === '') {
+                if ($lines !== []) {
+                    break;
+                }
+                continue;
+            }
+            if (strpos($line, '--') !== 0) {
+                break;
+            }
+            $lines[] = trim(substr($line, 2));
+        }
+        fclose($handle);
+
+        return implode("\n", $lines);
+    }
+
+    private function ensureMigrationTable(): void
+    {
+        $this->db->pdo()->exec("
+IF OBJECT_ID(N'[dbo].[natsisa_migrations]', N'U') IS NULL
+BEGIN
+    CREATE TABLE [dbo].[natsisa_migrations]
+    (
+        [name]        nvarchar(200) NOT NULL CONSTRAINT PK_natsisa_migrations PRIMARY KEY,
+        [checksum]    varchar(64)   NULL,
+        [applied_at]  datetime      NULL,
+        [duration_ms] int           NULL,
+        [run_count]   int           NOT NULL CONSTRAINT DF_natsisa_migrations_run_count DEFAULT 0,
+        [last_run_at] datetime      NULL,
+        [last_status] nvarchar(20)  NULL,
+        [last_error]  nvarchar(max) NULL
+    );
+END;");
+    }
+
+    /**
+     * @return array<string,array<string,mixed>>
+     */
+    private function migrationRecords(): array
+    {
+        $stmt = $this->db->pdo()->query(
+            "SELECT [name], [checksum], CONVERT(varchar(19), [applied_at], 120) AS applied_at, [duration_ms], [run_count],
+                    CONVERT(varchar(19), [last_run_at], 120) AS last_run_at, [last_status], [last_error]
+             FROM [dbo].[natsisa_migrations]"
+        );
+        $records = [];
+        foreach ($stmt !== false ? $stmt->fetchAll() : [] as $row) {
+            $records[(string) $row['name']] = $row;
+        }
+
+        return $records;
+    }
+
+    /** Başarılıysa applied_at güncellenir; hatada önceki başarılı çalışma tarihi korunur. */
+    private function saveMigrationRecord(string $name, string $checksum, int $durationMs, ?string $error): void
+    {
+        $ok = $error === null;
+        $stmt = $this->db->pdo()->prepare("
+MERGE [dbo].[natsisa_migrations] AS t
+USING (SELECT :name AS [name]) AS s ON t.[name] = s.[name]
+WHEN MATCHED THEN UPDATE SET
+    [checksum] = CASE WHEN :ok1 = 1 THEN :checksum1 ELSE t.[checksum] END,
+    [applied_at] = CASE WHEN :ok2 = 1 THEN GETDATE() ELSE t.[applied_at] END,
+    [duration_ms] = :duration1,
+    [run_count] = t.[run_count] + 1,
+    [last_run_at] = GETDATE(),
+    [last_status] = :status1,
+    [last_error] = :error1
+WHEN NOT MATCHED THEN INSERT ([name], [checksum], [applied_at], [duration_ms], [run_count], [last_run_at], [last_status], [last_error])
+    VALUES (s.[name], CASE WHEN :ok3 = 1 THEN :checksum2 ELSE NULL END, CASE WHEN :ok4 = 1 THEN GETDATE() ELSE NULL END,
+            :duration2, 1, GETDATE(), :status2, :error2);");
+        $status = $ok ? 'completed' : 'failed';
+        $stmt->execute([
+            ':name' => $name,
+            ':ok1' => $ok ? 1 : 0, ':ok2' => $ok ? 1 : 0, ':ok3' => $ok ? 1 : 0, ':ok4' => $ok ? 1 : 0,
+            ':checksum1' => $checksum, ':checksum2' => $checksum,
+            ':duration1' => $durationMs, ':duration2' => $durationMs,
+            ':status1' => $status, ':status2' => $status,
+            ':error1' => $error, ':error2' => $error,
+        ]);
+    }
+
+    /**
+     * @return array<int,string>
+     */
+    private function splitSqlBatches(string $sql): array
+    {
+        $batches = preg_split('/^\s*GO\s*;?\s*$/mi', $sql);
+        if (!is_array($batches)) {
+            $batches = [$sql];
+        }
+
+        return array_values(array_filter(array_map('trim', $batches), function (string $batch): bool {
+            return $batch !== '';
+        }));
+    }
+
     private function execSqlBatches(string $sql): void
     {
         $batches = preg_split('/^\s*GO\s*;?\s*$/mi', $sql);

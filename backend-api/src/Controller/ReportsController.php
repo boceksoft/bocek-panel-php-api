@@ -418,11 +418,34 @@ GROUP BY CAST({$resultDay} AS date)";
             'endDate' => $endDate,
             'dateType' => $isRezTarihi ? 'rez_tarihi' : 'islem_tarihi',
             // İşlem tarihinde talepler geldiği güne, sonuçlar durum değişikliği gününe göre; giriş tarihinde hepsi girişe göre.
+            // Onaylılar (dolu.durum 3) onay tarihine göre: açığa alınıp yeniden onaylanan kayıt ilk onay gününde kalır.
             'requestDay' => $isRezTarihi ? 'k.rez_tarihi' : 'k.islem_tarihi',
-            'resultDay' => $isRezTarihi ? 'k.rez_tarihi' : 'k.son_durum_guncelleme',
+            'resultDay' => $isRezTarihi ? 'k.rez_tarihi' : $this->potentialResultDaySql(),
             'range' => $this->rangeLiterals($startDate, $endDate),
             'filter' => $where ? "\n  AND " . implode("\n  AND ", $where) : '',
         ];
+    }
+
+    /**
+     * İşlem tarihi modunda sonuç günü: onaylı (dolu.durum 3) kayıtlarda onay tarihi
+     * (onaylanmaTarihi2 varsa o, yoksa onaylanmaTarihi; YYYY-MM-DD veya DD.MM.YYYY), boşsa son_durum_guncelleme.
+     * Onay tarihi ilk onayda bir kez yazılır ve rezervasyon detayından düzeltilebilir (reservation-operations/onay-tarihi).
+     * İptal / süresi dolan / silinen kayıtlar son durum değişikliği gününe göre kalır. Sorguda k ve d alias'ı gerekir.
+     */
+    private function potentialResultDaySql(): string
+    {
+        $parsed = "(CASE WHEN CHARINDEX('-', k.onaylanmaTarihi) > 0 THEN TRY_CONVERT(date, k.onaylanmaTarihi, 102)"
+            . " ELSE TRY_CONVERT(date, k.onaylanmaTarihi, 103) END)";
+        $pdo = $this->db->pdo();
+        if (!$this->hasColumn($pdo, 'kayitlar', 'onaylanmaTarihi')) {
+            return 'k.son_durum_guncelleme';
+        }
+        $approval = $this->hasColumn($pdo, 'kayitlar', 'onaylanmaTarihi2')
+            ? "COALESCE(TRY_CONVERT(date, k.onaylanmaTarihi2), {$parsed})"
+            : $parsed;
+
+        return "(CASE WHEN d.durum = 3 THEN COALESCE(CAST({$approval} AS datetime), k.son_durum_guncelleme)"
+            . " ELSE k.son_durum_guncelleme END)";
     }
 
     /**
@@ -453,10 +476,7 @@ GROUP BY CAST({$resultDay} AS date)";
 SELECT TOP " . ($limit + 1) . "
     {$parts['select']},
     CONVERT(varchar(19), k.son_durum_guncelleme, 120) AS son_durum_tarihi,
-    CONVERT(varchar(19), k.islem_tarihi, 120) AS islem_tarihi_raw,
-    -- Kâr: panel genelRaporSayfasi.asp toplamKomisyon ile aynı formül (toplam tutar x kazanç oranı, TL).
-    ISNULL(TRY_CONVERT(money, dbo.fnTemizle(k.toplam_tutar)) / 100 * k.kazancorani
-        * (CASE WHEN k.doviz = 'tl' THEN 1 ELSE k.kur END), 0) AS panel_kar
+    CONVERT(varchar(19), k.islem_tarihi, 120) AS islem_tarihi_raw
 FROM dbo.kayitlar k
 INNER JOIN dbo.dolu d ON d.kayitid = k.id
 {$parts['joins']}
@@ -481,10 +501,8 @@ ORDER BY k.rez_tarihi ASC, k.id ASC";
             // Durum değişikliği (onay / iptal) ve kayıt tarihi: liste İşlem Tarihi modunda son_durum_tarihi'ne göre süzülür.
             $item['son_durum_tarihi'] = (string) ($r['son_durum_tarihi'] ?? '');
             $item['islem_tarihi'] = (string) ($r['islem_tarihi_raw'] ?? '');
-            // Kâr panel toplamKomisyon formülüyle: toplam tutar / 100 x kazanç oranı x kur (kur boşsa dövizli 0).
-            // Kasa raporundaki kâr (kayitlar_odeme.kazanc_tutari) burada kullanılmaz.
-            $item['kar'] = round((float) ($r['panel_kar'] ?? 0), 2);
-            $item['kar_formatted'] = number_format($item['kar'], 0, ',', '.') . ' TL';
+            // Kâr ödemeler (kasa) raporuyla aynı: reservationListItem kayitlar_odeme.kazanc_tutari'ni okur
+            // (liste x komisyon% - site indirimi); satır yoksa aynı kuralla yedek hesap. Hesap ev sahibi ile tutarlı.
             foreach (array_keys($sum) as $key) {
                 $sum[$key] += $item[$key] ?? 0;
             }

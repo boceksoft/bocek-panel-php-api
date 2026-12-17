@@ -1699,6 +1699,36 @@ ALTER TABLE [Finance].[Currency] ADD [CurrencyCode] nvarchar(50) NULL;
 END;
 GO
 
+-- CurrencyCode yeni eklendiyse bos kalir; panel (reservation-update ek ucretler) ISO kodu okur (kayakoy, 16.12.2026).
+IF OBJECT_ID(N'[Finance].[Currency]', N'U') IS NOT NULL
+    AND COL_LENGTH(N'[Finance].[Currency]', N'CurrencyCode') IS NOT NULL
+BEGIN
+EXEC(N'UPDATE [Finance].[Currency]
+       SET [CurrencyCode] = CASE LOWER([CurrencyName])
+                              WHEN N''tl''    THEN N''TRY''
+                              WHEN N''dolar'' THEN N''USD''
+                              WHEN N''euro''  THEN N''EUR''
+                              WHEN N''pound'' THEN N''GBP''
+                              ELSE [CurrencyCode] END
+       WHERE ISNULL([CurrencyCode], N'''') = N'''';');
+END;
+GO
+
+-- Rezervasyon ek ucretleri: panel INSERT/UPDATE'te CurrencyId + CurrencyCode yazar (ReservationUpdateController).
+IF OBJECT_ID(N'[Reservation].[ReservationExtraPayments]', N'U') IS NOT NULL
+    AND COL_LENGTH(N'[Reservation].[ReservationExtraPayments]', N'CurrencyId') IS NULL
+BEGIN
+ALTER TABLE [Reservation].[ReservationExtraPayments] ADD [CurrencyId] tinyint NULL;
+END;
+GO
+
+IF OBJECT_ID(N'[Reservation].[ReservationExtraPayments]', N'U') IS NOT NULL
+    AND COL_LENGTH(N'[Reservation].[ReservationExtraPayments]', N'CurrencyCode') IS NULL
+BEGIN
+ALTER TABLE [Reservation].[ReservationExtraPayments] ADD [CurrencyCode] nvarchar(50) NULL;
+END;
+GO
+
 IF OBJECT_ID(N'[Finance].[Rate]', N'U') IS NOT NULL
     AND COL_LENGTH(N'[Finance].[Rate]', N'RateId') IS NULL
 BEGIN

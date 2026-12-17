@@ -17,6 +17,7 @@ use PDO;
  *   POST /backend-api/reservation-operations/note-update  -> Reservation.ReservationNotes düzenle
  *   POST /backend-api/reservation-operations/note-delete  -> Reservation.ReservationNotes yumuşak sil (IsDeleted = 1)
  *   POST /backend-api/reservation-operations/ip-block     -> dbo.blockList (müşterinin talep IP'si, kayitlar.ip; panel ajax.asp islm=blockList)
+ *   POST /backend-api/reservation-operations/onay-tarihi  -> kayitlar.onaylanmaTarihi (+ onaylanmaTarihi2 varsa); panel siparis_detaylari onaytarihi
  *
  * Kurulum: kolonlar setup/collums, not tablosu setup/reservation-notes. Eksikse 409 SETUP_REQUIRED.
  * Her işlem kullanici_log_kaydi'na yazılır (degisiklikler JSON: islem, alanlar[{alan, eski, yeni}]); not metni log'da
@@ -354,6 +355,65 @@ final class ReservationOperationsController extends Controller
         });
 
         $this->response->success(['id' => $id, 'ipEngel' => $this->ipBlockInfo($pdo, $ip), 'degisti' => true]);
+    }
+
+    /**
+     * Onay tarihi elle düzeltme. Onay tarihi ilk onayda bir kez yazılır (açığa alıp yeniden onaylamak kaydırmaz);
+     * yanlış ya da eksikse buradan düzeltilir. Potansiyel raporu onaylı kayıtları bu tarihe göre listeler.
+     * Panel formatı: onaylanmaTarihi YYYY-MM-DD (varchar), onaylanmaTarihi2 (date) varsa aynı gün.
+     *
+     * @Post("onay-tarihi")
+     * @body id int required Rezervasyon kimliği
+     * @body onayTarihi string required YYYY-MM-DD (bugünden ileri olamaz)
+     */
+    public function approvalDate(): void
+    {
+        $pdo = $this->db->pdo();
+        $id = $this->reservationId($pdo);
+        $columns = $this->requireKayitlarColumns($pdo, ['onaylanmaTarihi']);
+        $has2 = isset($columns['onaylanmatarihi2']);
+
+        $raw = trim((string) $this->request->input('onayTarihi', ''));
+        $date = \DateTime::createFromFormat('!Y-m-d', $raw);
+        if ($date === false || $date->format('Y-m-d') !== $raw) {
+            throw new HttpException('Geçerli bir onay tarihi seçin (YYYY-AA-GG).', 'VALIDATION', 422);
+        }
+        if ($raw > (new \DateTime('today'))->format('Y-m-d')) {
+            throw new HttpException('Onay tarihi bugünden ileri olamaz.', 'VALIDATION', 422);
+        }
+
+        $old = $this->fetchOne(
+            $pdo,
+            "SELECT CONVERT(varchar(10), " . ($has2 ? 'ISNULL(onaylanmaTarihi2, ' : '(') . "
+                CASE WHEN CHARINDEX('-', onaylanmaTarihi) > 0 THEN TRY_CONVERT(date, onaylanmaTarihi, 102)
+                     ELSE TRY_CONVERT(date, onaylanmaTarihi, 103) END), 23) AS onay
+             FROM kayitlar WHERE id = :id",
+            [':id' => $id]
+        ) ?: [];
+        $before = trim((string) ($old['onay'] ?? ''));
+        if ($before === $raw) {
+            $this->response->success(['id' => $id, 'onayTarihi' => $raw, 'degisti' => false]);
+            return;
+        }
+
+        $this->transaction($pdo, function () use ($pdo, $id, $raw, $before, $has2) {
+            $this->execute(
+                $pdo->prepare('UPDATE kayitlar SET onaylanmaTarihi = :v' . ($has2 ? ', onaylanmaTarihi2 = :v2' : '') . ' WHERE id = :id'),
+                $has2 ? [':v' => $raw, ':v2' => $raw, ':id' => $id] : [':v' => $raw, ':id' => $id]
+            );
+            $fmt = function (string $ymd): string {
+                return $ymd === '' ? '-' : substr($ymd, 8, 2) . '.' . substr($ymd, 5, 2) . '.' . substr($ymd, 0, 4);
+            };
+            $this->log(
+                $pdo,
+                $id,
+                'Onay tarihini ' . $fmt($raw) . ' olarak değiştirdi.',
+                'onay-tarihi',
+                [['alan' => 'Onay tarihi', 'eski' => $fmt($before), 'yeni' => $fmt($raw)]]
+            );
+        });
+
+        $this->response->success(['id' => $id, 'onayTarihi' => $raw, 'degisti' => true]);
     }
 
     /** blockList yoksa eski panel şemasıyla (setup-collums.sql ile aynı) oluşturur. Var olan tabloya dokunmaz. */

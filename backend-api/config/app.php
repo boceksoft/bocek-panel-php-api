@@ -57,11 +57,6 @@ return [
     // evkodu bossa ad kullanilir. false (varsayilan): villa adi. Villa Kiralama > Config ekranindan degistirilir.
     'homes_title_use_code' => false,
 
-    // true: Ilanlar > Bolge Yonetimi'nde bolge gorseli yukleme alani gosterilir; dosya uploads/ kokune kaydedilir,
-    // adi destinations.resim kolonuna yazilir (kolon yoksa alan yine gizli). false (varsayilan): alan yok.
-    // Villa Kiralama > Config ekranindan degistirilir.
-    'destinations_image_upload' => false,
-
     // true: Ilanlar > Bolge Yonetimi detayinda "Kisa Aciklama" alani gosterilir; destinations.kisa_icerik kolonundan
     // okunur ve ona yazilir (kolon yoksa alan yine gizli). false (varsayilan): alan yok, kolona dokunulmaz.
     // Villa Kiralama > Config ekranindan degistirilir.
@@ -597,7 +592,6 @@ return [
         'homes_code' => 'array',
         'homes_empty_seasons' => 'array',
         'homes_image_property_urls' => 'bool',
-        'destinations_image_upload' => 'bool',
         'destinations_short_description' => 'bool',
         'categories_icon_upload' => 'bool',
         'seo_meta_keywords' => 'bool',

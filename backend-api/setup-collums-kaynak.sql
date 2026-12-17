@@ -243,6 +243,8 @@ VALUES
     (N'dbo', N'promotionCodes', N'isPrice'),
     (N'dbo', N'promotionCodes', N'value'),
     (N'Finance', N'Currency', N'CurrencyCode'),
+    (N'Reservation', N'ReservationExtraPayments', N'CurrencyId'),
+    (N'Reservation', N'ReservationExtraPayments', N'CurrencyCode'),
     (N'Finance', N'Rate', N'RateId');
 
 DECLARE @Script NVARCHAR(MAX);
