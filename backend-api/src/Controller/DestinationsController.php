@@ -14,7 +14,7 @@ final class DestinationsController extends Controller
         'baslik' => 'string', 'url' => 'string', 'cat' => 'int', 'siralama' => 'int',
         'aktif' => 'bit', 'vitrin' => 'bit', 'favori' => 'bit', 'icerik' => 'string',
         'canonical' => 'string', 'title' => 'string', 'keywords' => 'string', 'description' => 'string',
-        // Bolge gorseli (uploads/ altindaki dosya adi). Her workspace'te acik; tabloda resim kolonu yoksa yazilmaz.
+        // Bolge gorseli (uploads/ altindaki dosya adi). Config destinations_image_upload kapaliysa veya tabloda resim kolonu yoksa yazilmaz.
         'resim' => 'string',
         // Bolge kisa aciklamasi. Sadece config destinations_short_description acikken yazilir.
         'kisa_icerik' => 'string',
@@ -65,7 +65,7 @@ final class DestinationsController extends Controller
         $rows = $pdo->query('SELECT id, ' . $columns . ' FROM dbo.destinations ORDER BY siralama, id')->fetchAll();
         $this->response->success([
             'destinations' => $rows,
-            // Panel bolge gorseli alanini sadece imageUpload true ise (resim kolonu varsa) gosterir.
+            // Panel bolge gorseli alanini sadece imageUpload true ise (config acik ve resim kolonu varsa) gosterir.
             'imageUpload' => $this->imageUploadEnabled($pdo),
             // Panel kisa aciklama alanini config acikken gosterir; kolon yoksa (shortDescriptionColumn false)
             // alani kilitli gosterip kolonun eksik oldugunu yazar.
@@ -189,7 +189,7 @@ final class DestinationsController extends Controller
 
     /**
      * Bolge gorselini uploads/ kokune kaydeder ve dosya adini dondurur. Kayda (resim alani) bolge
-     * kaydedilirken yazilir. destinations tablosunda resim kolonu yoksa reddedilir.
+     * kaydedilirken yazilir. Config destinations_image_upload kapaliysa veya resim kolonu yoksa reddedilir.
      * @Post("images/upload")
      */
     public function uploadImage(): void
@@ -204,10 +204,11 @@ final class DestinationsController extends Controller
         ], 201);
     }
 
-    // Tabloda olmayan kolonlar ve config'i kapali alanlar (kisa_icerik) yazilmaz.
+    // Tabloda olmayan kolonlar ve config'i kapali alanlar (resim, kisa_icerik) yazilmaz.
     private function writableValues(PDO $pdo, array $values): array
     {
         $values = array_intersect_key($values, array_flip($this->existingFields($pdo)));
+        if (empty($this->app['destinations_image_upload'])) unset($values['resim']);
         if (empty($this->app['destinations_short_description'])) unset($values['kisa_icerik']);
         if (isset($values['resim']) && (strpos($values['resim'], '..') !== false || mb_strlen($values['resim']) > 255)) {
             throw new HttpException('Gecersiz gorsel adi.', 'VALIDATION', 422);
@@ -217,7 +218,7 @@ final class DestinationsController extends Controller
 
     private function imageUploadEnabled(PDO $pdo): bool
     {
-        return in_array('resim', $this->existingFields($pdo), true);
+        return !empty($this->app['destinations_image_upload']) && in_array('resim', $this->existingFields($pdo), true);
     }
 
     // Eski kurulumlarda destinations tablosunda olmayan kolonlar sorguyu bozmasin.
