@@ -60,7 +60,7 @@ return [
     // true (varsayilan): Ilanlar > Bolge Yonetimi'nde bolge gorseli yukleme alani gosterilir; dosya uploads/ kokune
     // kaydedilir, adi destinations.resim kolonuna yazilir (kolon yoksa alan yine gizli). false: alan yok, resim yazilmaz.
     // Villa Kiralama > Config ekranindan degistirilir.
-    'destinations_image_upload' => true,
+    'destinations_image_upload' => false,
 
     // true: Ilanlar > Bolge Yonetimi detayinda "Kisa Aciklama" alani gosterilir; destinations.kisa_icerik kolonundan
     // okunur ve ona yazilir (kolon yoksa alan yine gizli). false (varsayilan): alan yok, kolona dokunulmaz.
