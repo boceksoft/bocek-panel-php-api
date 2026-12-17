@@ -173,7 +173,6 @@ final class HomesCopyController extends Controller
         if ($rows === []) return 0;
 
         $uploadsDir = Uploads::dir();
-        $sourceDir = $uploadsDir . DIRECTORY_SEPARATOR . 'property' . DIRECTORY_SEPARATOR . $sourceId;
         $targetDir = $uploadsDir . DIRECTORY_SEPARATOR . 'property' . DIRECTORY_SEPARATOR . $newId;
         if (!is_dir($targetDir) && !@mkdir($targetDir, 0755, true)) {
             throw new HttpException('Kopya villanin foto klasoru olusturulamadi.', 'MKDIR_FAILED', 500);
@@ -184,9 +183,8 @@ final class HomesCopyController extends Controller
         foreach ($rows as $row) {
             $oldName = basename(str_replace('\\', '/', trim((string) ($row['FileName'] ?? ''))));
             if ($oldName === '') continue;
-            $source = is_file($sourceDir . DIRECTORY_SEPARATOR . $oldName)
-                ? $sourceDir . DIRECTORY_SEPARATOR . $oldName
-                : (is_file($uploadsDir . DIRECTORY_SEPARATOR . $oldName) ? $uploadsDir . DIRECTORY_SEPARATOR . $oldName : null);
+            // Resizer'in baktigi her yerde aranir (eski product/{id} fotolari dahil).
+            $source = Uploads::findHomeImage($oldName, $sourceId);
             if ($source === null) continue;
 
             // Dosya adi korunur; yeni villanin kendi klasorune kopyalanir.

@@ -29,22 +29,11 @@ final class Uploads
     }
 
     /**
-     * Gorsel yuklemelerinin uploads klasoru. Sira: config uploads_dir; {vhost}/{cdn klasoru}/resizerPHP/config.json
-     * "base"; {vhost}/httpdocs/uploads. {vhost} = backend-api'nin bir ust klasorunun ustu (orn. C:\inetpub\vhosts\site.com).
+     * Sitenin CDN klasor adi ({vhost} altinda): Cdn sabiti www. ile basliyorsa veya Domain ile ayniysa httpdocs,
+     * degilse Cdn host'u; Cdn yoksa "cdn".
      */
-    public static function dir(): string
+    private static function cdnFolder(): string
     {
-        if (self::$configuredDir !== '') {
-            if (@is_dir(self::$configuredDir)) {
-                $real = realpath(self::$configuredDir);
-
-                return $real !== false ? $real : self::$configuredDir;
-            }
-            // Ayar gecersizse istek dusurulmez: loglanir ve otomatik bulmaya donulur.
-            error_log('[Uploads] config uploads_dir gecersiz, otomatik klasore donuluyor: ' . self::$configuredDir);
-        }
-
-        $rootDir = dirname(__DIR__, 4);
         $cdnFolder = 'cdn';
         if (defined('Cdn')) {
             // Sema yoksa ("cdn.site.com") parse_url host'u bulamaz; basina // eklenir.
@@ -64,6 +53,88 @@ final class Uploads
                     : $parsedHost;
             }
         }
+
+        return $cdnFolder;
+    }
+
+    /**
+     * Villa fotografinin diskteki yolu; resizer'in baktigi her yerde aranir, yoksa null.
+     * Kokler: dir() (resizer "base"), resizer'in kendi ../uploads klasoru ({cdn klasoru}/uploads), httpdocs/uploads.
+     * Her kokte: property/{villaId}, product/{villaId} (30.10.2026 oncesi), {villaId}, ana dizin, images;
+     * en son baska villanin property/product klasorunde ayni ad (kopyalanmis fotolar).
+     */
+    public static function findHomeImage(string $name, int $villaId): ?string
+    {
+        $name = basename(str_replace('\\', '/', trim($name)));
+        if ($name === '' || $name === '.' || $name === '..') {
+            return null;
+        }
+
+        $rootDir = dirname(__DIR__, 4);
+        $roots = [];
+        try {
+            $configured = self::dir();
+        } catch (HttpException $e) {
+            $configured = '';
+        }
+        foreach ([$configured, $rootDir . DIRECTORY_SEPARATOR . self::cdnFolder() . DIRECTORY_SEPARATOR . 'uploads',
+            $rootDir . DIRECTORY_SEPARATOR . 'httpdocs' . DIRECTORY_SEPARATOR . 'uploads'] as $root) {
+            $real = $root !== '' && @is_dir($root) ? realpath($root) : false;
+            if ($real !== false && !in_array($real, $roots, true)) {
+                $roots[] = $real;
+            }
+        }
+
+        $ds = DIRECTORY_SEPARATOR;
+        foreach ($roots as $root) {
+            $candidates = [$root . $ds . $name, $root . $ds . 'images' . $ds . $name];
+            if ($villaId > 0) {
+                array_unshift(
+                    $candidates,
+                    $root . $ds . 'property' . $ds . $villaId . $ds . $name,
+                    $root . $ds . 'product' . $ds . $villaId . $ds . $name,
+                    $root . $ds . $villaId . $ds . $name
+                );
+            }
+            foreach ($candidates as $candidate) {
+                if (@is_file($candidate)) {
+                    return $candidate;
+                }
+            }
+        }
+
+        // glob ozel karakterlerini kacir ([ ] * ?) ki dosya adi desen sayilmasin.
+        $pattern = preg_replace('/([\\[\\]*?])/', '[$1]', $name);
+        foreach ($roots as $root) {
+            foreach (['property', 'product'] as $folder) {
+                $found = glob($root . $ds . $folder . $ds . '*' . $ds . $pattern);
+                if (!empty($found)) {
+                    return $found[0];
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Gorsel yuklemelerinin uploads klasoru. Sira: config uploads_dir; {vhost}/{cdn klasoru}/resizerPHP/config.json
+     * "base"; {vhost}/httpdocs/uploads. {vhost} = backend-api'nin bir ust klasorunun ustu (orn. C:\inetpub\vhosts\site.com).
+     */
+    public static function dir(): string
+    {
+        if (self::$configuredDir !== '') {
+            if (@is_dir(self::$configuredDir)) {
+                $real = realpath(self::$configuredDir);
+
+                return $real !== false ? $real : self::$configuredDir;
+            }
+            // Ayar gecersizse istek dusurulmez: loglanir ve otomatik bulmaya donulur.
+            error_log('[Uploads] config uploads_dir gecersiz, otomatik klasore donuluyor: ' . self::$configuredDir);
+        }
+
+        $rootDir = dirname(__DIR__, 4);
+        $cdnFolder = self::cdnFolder();
 
         $uploadsDir = $rootDir . DIRECTORY_SEPARATOR . 'httpdocs' . DIRECTORY_SEPARATOR . 'uploads';
         $configPath = $rootDir . DIRECTORY_SEPARATOR . $cdnFolder . DIRECTORY_SEPARATOR . 'resizerPHP' . DIRECTORY_SEPARATOR . 'config.json';

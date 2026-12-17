@@ -407,7 +407,7 @@ final class ImgDownloadController extends Controller
 
     /**
      * Tek fotografin orijinal dosyasi base64 olarak: { villaId, uploadId } -> { fileName, mime, data }.
-     * Dosya resizer'in baktigi yerlerde aranir (property/{villaId}, product/{villaId}, {villaId}, ana dizin, images).
+     * Dosya resizer'in baktigi her yerde aranir (Uploads::findHomeImage).
      * Tarayici CDN'den CORS'a takilmasin diye.
      *
      * @Get("file")
@@ -423,23 +423,8 @@ final class ImgDownloadController extends Controller
         $name = basename(str_replace('\\', '/', trim((string) $stmt->fetchColumn())));
         if ($name === '') throw new HttpException('Fotograf bulunamadi.', 'NOT_FOUND', 404);
 
-        // Resizer ile ayni arama sirasi: property/{id} (30.10.2026 sonrasi), product/{id} (oncesi), eski {id}/,
-        // uploads/ ana dizini ve images/. Biri eksik olunca sitede gorunen foto panelden indirilemiyordu.
-        $dir = Uploads::dir();
-        $path = null;
-        $candidates = [
-            $dir . DIRECTORY_SEPARATOR . 'property' . DIRECTORY_SEPARATOR . $villaId . DIRECTORY_SEPARATOR . $name,
-            $dir . DIRECTORY_SEPARATOR . 'product' . DIRECTORY_SEPARATOR . $villaId . DIRECTORY_SEPARATOR . $name,
-            $dir . DIRECTORY_SEPARATOR . $villaId . DIRECTORY_SEPARATOR . $name,
-            $dir . DIRECTORY_SEPARATOR . $name,
-            $dir . DIRECTORY_SEPARATOR . 'images' . DIRECTORY_SEPARATOR . $name,
-        ];
-        foreach ($candidates as $candidate) {
-            if (is_file($candidate)) {
-                $path = $candidate;
-                break;
-            }
-        }
+        // Resizer'in baktigi her yerde aranir (property/product/{id}, {id}, ana dizin, images; base ve ../uploads), bkz. Uploads::findHomeImage.
+        $path = Uploads::findHomeImage($name, $villaId);
         if ($path === null) throw new HttpException('Fotograf dosyasi bulunamadi: ' . $name, 'FILE_NOT_FOUND', 404);
         if ((int) @filesize($path) > 20 * 1024 * 1024) throw new HttpException('Fotograf dosyasi cok buyuk: ' . $name, 'FILE_TOO_LARGE', 413);
 
