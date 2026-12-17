@@ -1710,7 +1710,7 @@ EXEC(N'UPDATE [Finance].[Currency]
                               WHEN N''euro''  THEN N''EUR''
                               WHEN N''pound'' THEN N''GBP''
                               ELSE [CurrencyCode] END
-       WHERE ISNULL([CurrencyCode], N) = N;');
+       WHERE ISNULL([CurrencyCode], N'''') = N'''';');
 END;
 GO
 
