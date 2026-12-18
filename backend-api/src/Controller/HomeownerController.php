@@ -12,6 +12,11 @@ use PDO;
 /*
  * Ev sahibi kaynagi (dbo.kullanici, yetki = 2).
  *   POST /backend-api/homeowner -> yeni ev sahibi ekler (ilan duzenleme > Ev Sahibi Ekle)
+ *   GET  /backend-api/homeowner/list -> tum ev sahipleri (arama + sayfalama)
+ *   GET  /backend-api/homeowner/detail -> tek ev sahibi (id ile)
+ *   POST /backend-api/homeowner/update -> ad / soyad / tel / email / adres gunceller
+ *   POST /backend-api/homeowner/delete -> ev sahibini pasife alir (aktif = 0; kayit silinmez)
+ *   POST /backend-api/homeowner/merge -> iki ev sahibini birlestirir (villalar ve hesaplar hedefe gecer, kaynak pasif)
  *   POST /backend-api/homeowner/match -> Natsisa kisisine en cok benzeyen ev sahipleri (puanli)
  *   GET  /backend-api/homeowner/villas -> ev sahibine bagli villalar (homes.evsahibi)
  *   GET  /backend-api/homeowner/villa-options -> baglanabilecek villalar (arama)
@@ -43,6 +48,13 @@ final class HomeownerController extends Controller
      * @body tel string Telefon
      * @body email string Opsiyonel e-posta
      * @body adres string Opsiyonel adres
+     * @body tur int Opsiyonel tur: 1 bireysel, 2 tuzel kisi (kullanici.vkTuru)
+     * @body tc string Opsiyonel TC kimlik no (11 hane)
+     * @body unvan string Opsiyonel firma unvani (kullanici.vkUnvan)
+     * @body vkn string Opsiyonel vergi kimlik no (10 hane; kullanici.vkN)
+     * @body iban string Opsiyonel IBAN (hesaplar tablosuna ilk hesap olarak yazilir)
+     * @body hesapAdi string Opsiyonel banka hesap sahibi
+     * @body onExisting string Ayni telefon kayitliysa: use (varsayilan, mevcut kayit doner) | ask (hicbir sey yazilmaz, conflict + matches doner) | new (yine de yeni kayit)
      */
     public function create(): void
     {
@@ -65,16 +77,57 @@ final class HomeownerController extends Controller
             throw new HttpException('E-posta adresi geçersiz.', 'VALIDATION', 422);
         }
 
+        $onExisting = trim((string) $this->inputAny(['onExisting'], 'use'));
+        if (!in_array($onExisting, ['use', 'ask', 'new'], true)) {
+            throw new HttpException('onExisting use, ask veya new olmalı.', 'VALIDATION', 422);
+        }
+        $tur = trim((string) $this->inputAny(['tur'], ''));
+        if ($tur !== '' && $tur !== '1' && $tur !== '2') {
+            throw new HttpException('Ev sahibi türü geçersiz.', 'VALIDATION', 422);
+        }
+        $tc = (string) preg_replace('/\s+/', '', (string) $this->inputAny(['tc'], ''));
+        if ($tc !== '' && !preg_match('/^[0-9]{11}$/', $tc)) {
+            throw new HttpException('TC kimlik no 11 haneli olmalı.', 'VALIDATION', 422);
+        }
+        $vkn = (string) preg_replace('/\s+/', '', (string) $this->inputAny(['vkn'], ''));
+        if ($vkn !== '' && !preg_match('/^[0-9]{10}$/', $vkn)) {
+            throw new HttpException('Vergi kimlik no 10 haneli olmalı.', 'VALIDATION', 422);
+        }
+        $unvan = $this->cleanName((string) $this->inputAny(['unvan'], ''));
+        $iban = $this->cleanIban((string) $this->inputAny(['iban'], ''));
+        $hesapAdi = $this->cleanName((string) $this->inputAny(['hesapAdi'], ''));
+
         $pdo = $this->db->pdo();
 
-        // Ayni telefonla kayitli ev sahibi varsa onu don (cift kayit acilmasin).
+        // Ayni telefonla kayitli ev sahibi varsa onu don (cift kayit acilmasin); ask / new icin yukaridaki aciklamaya bakin.
         $phoneKey = $this->phoneKey($tel);
-        if ($phoneKey !== '') {
+        if ($phoneKey !== '' && $onExisting === 'ask') {
+            $matches = $this->findOwnersByPhone($pdo, $phoneKey);
+            if ($matches !== []) {
+                $this->response->success(['conflict' => true, 'matches' => $matches]);
+                return;
+            }
+        }
+        if ($phoneKey !== '' && $onExisting === 'use') {
             $existingId = $this->findOwnerByPhone($pdo, $phoneKey);
             if ($existingId > 0) {
+                // Pasife alinmis ev sahibi yeniden eklenmek isteniyorsa yeni kayit acilmaz, tekrar aktif edilir.
+                $existing = $this->fetchOwner($pdo, $existingId);
+                $reactivated = false;
+                if ((int) ($existing['aktif'] ?? 1) === 0 && isset($this->kullaniciColumns($pdo)['aktif'])) {
+                    $pdo->prepare('UPDATE dbo.kullanici SET aktif = 1 WHERE id = :id AND yetki = 2')->execute([':id' => $existingId]);
+                    $this->writeLog($pdo, 'ev_sahibi_aktif', $existingId, sprintf(
+                        'Pasif ev sahibi yeniden aktif edildi: %s #%d',
+                        (string) $existing['name'],
+                        $existingId
+                    ));
+                    $existing = $this->fetchOwner($pdo, $existingId);
+                    $reactivated = true;
+                }
                 $this->response->success([
-                    'homeowner' => $this->fetchOwner($pdo, $existingId),
+                    'homeowner' => $existing,
                     'existing' => true,
+                    'reactivated' => $reactivated,
                 ]);
                 return;
             }
@@ -93,6 +146,12 @@ final class HomeownerController extends Controller
         }
         if (isset($columns['adres'])) {
             $values['adres'] = $adres !== '' ? $adres : null;
+        }
+        // Fatura / BTrans alanlari her sitenin tablosunda yok.
+        foreach (['vkTuru' => $tur !== '' ? (int) $tur : '', 'tc' => $tc, 'vkUnvan' => $unvan, 'vkN' => $vkn] as $column => $value) {
+            if ($value !== '' && isset($columns[strtolower($column)])) {
+                $values[$column] = $value;
+            }
         }
         if (isset($columns['resim'])) {
             $values['resim'] = 'profile.jpg';
@@ -114,12 +173,491 @@ final class HomeownerController extends Controller
 
         // SET NOCOUNT + SCOPE_IDENTITY ile eklenir (OUTPUT INSERTED trigger'li tabloda hata, sqlsrv'de id 0 donebiliyor).
         // Gonderilmeyen NOT NULL + varsayilansiz kolonlar eski panel kayitlari gibi bos deger alir.
-        $id = $this->insertRow($pdo, 'kullanici', $values);
+        // Ev sahibi ve ilk banka hesabi birlikte yazilir; biri yazilamazsa ikisi de geri alinir.
+        $pdo->beginTransaction();
+        try {
+            $id = $this->insertRow($pdo, 'kullanici', $values);
+            $bankColumns = $iban !== '' ? $this->ownerAccountColumns($pdo) : [];
+            if (isset($bankColumns['iban'])) {
+                $account = [$bankColumns['iban'] => $iban];
+                if (isset($bankColumns['hesapAdi'])) {
+                    $account[$bankColumns['hesapAdi']] = $hesapAdi !== '' ? $hesapAdi : $this->cleanName($ad . ' ' . $soyad);
+                }
+                $this->insertOwnerAccount($pdo, $id, $account);
+            }
+            $pdo->commit();
+        } catch (\Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        $this->writeLog($pdo, 'ev_sahibi_ekle', $id, sprintf('Ev sahibi eklendi: %s #%d', $this->cleanName($ad . ' ' . $soyad), $id));
 
         $this->response->success([
             'homeowner' => $this->fetchOwner($pdo, $id),
             'existing' => false,
+            'reactivated' => false,
         ], 201);
+    }
+
+    /**
+     * Tum ev sahipleri. Arama PHP'de yapilir (Turkce harf farki yok sayilsin diye): q'daki her kelime ad soyad, unvan, e-posta,
+     * villa adi veya villa kodunda gecmeli; rakam aramasi telefon / TC / VKN / IBAN icinde ve id'de de aranir. q bossa hepsi doner.
+     *
+     * @Get("list")
+     * @query q string Arama metni
+     * @query page int Sayfa (varsayilan 1)
+     * @query perPage int Sayfa boyutu (varsayilan 20, en fazla 100)
+     * @query status string all (varsayilan) | active | passive
+     */
+    public function listOwners(): void
+    {
+        $q = mb_substr(trim((string) $this->request->query('q', '')), 0, 100, 'UTF-8');
+        $page = max(1, (int) $this->request->query('page', 1));
+        $perPage = min(100, max(1, (int) $this->request->query('perPage', 20)));
+        $status = trim((string) $this->request->query('status', 'all'));
+        if (!in_array($status, ['all', 'active', 'passive'], true)) {
+            throw new HttpException('status all, active veya passive olmalı.', 'VALIDATION', 422);
+        }
+
+        $pdo = $this->db->pdo();
+        $columns = $this->kullaniciColumns($pdo);
+        $select = ['k.id', 'k.ad', 'k.soyad', 'k.tel'];
+        foreach (['email' => 'email', 'tc' => 'tc', 'vkunvan' => 'vkUnvan', 'vkn' => 'vkN', 'aktif' => 'aktif'] as $lower => $column) {
+            $select[] = isset($columns[$lower]) ? "k.{$column}" : "NULL AS {$column}";
+        }
+        $rows = $pdo->query('SELECT ' . implode(', ', $select) . ' FROM dbo.kullanici k WHERE k.yetki = 2')->fetchAll(PDO::FETCH_ASSOC);
+        $villasByOwner = $this->villasByOwner($pdo);
+        $ibansByOwner = $q !== '' ? $this->ibansByOwner($pdo) : [];
+
+        $items = [];
+        foreach ($rows as $row) {
+            $id = (int) $row['id'];
+            // aktif kolonu olmayan sitede herkes aktif sayilir.
+            $active = isset($columns['aktif']) ? (int) ($row['aktif'] ?? 0) : 1;
+            if (($status === 'active' && $active !== 1) || ($status === 'passive' && $active === 1)) {
+                continue;
+            }
+            $villas = $villasByOwner[$id] ?? [];
+            $matched = $q !== '' ? $this->searchOwnerRow($q, $row, $villas, $ibansByOwner[$id] ?? []) : [];
+            if ($q !== '' && $matched === []) {
+                continue;
+            }
+            $name = $this->cleanName(trim((string) ($row['ad'] ?? '')) . ' ' . trim((string) ($row['soyad'] ?? '')));
+            $items[] = [
+                'id' => $id,
+                'name' => $name,
+                'phone' => trim((string) ($row['tel'] ?? '')),
+                'email' => trim((string) ($row['email'] ?? '')),
+                'companyTitle' => trim((string) ($row['vkUnvan'] ?? '')),
+                'aktif' => $active,
+                'villaCount' => count($villas),
+                'villas' => array_column(array_slice($villas, 0, 3), 'title'),
+                'matched' => $matched,
+                '_sort' => [$active === 1 ? 0 : 1, $matched === [] || in_array('Ad soyad', $matched, true) ? 0 : 1, $this->textKey($name), $id],
+            ];
+        }
+
+        usort($items, static function (array $a, array $b): int {
+            return $a['_sort'] <=> $b['_sort'];
+        });
+        $total = count($items);
+        $items = array_map(static function (array $item): array {
+            unset($item['_sort']);
+
+            return $item;
+        }, array_slice($items, ($page - 1) * $perPage, $perPage));
+
+        $this->response->success(['homeowners' => $items, 'total' => $total, 'page' => $page, 'perPage' => $perPage]);
+    }
+
+    /**
+     * Ev sahibi aramaya uyuyorsa eslesen alanlarin adlari, uymuyorsa bos dizi.
+     *
+     * @param array<string,mixed> $row
+     * @param array<int,array{title:string,code:string}> $villas
+     * @param string[] $ibans
+     * @return string[]
+     */
+    private function searchOwnerRow(string $q, array $row, array $villas, array $ibans): array
+    {
+        $matched = [];
+
+        // Rakam aramasi (bosluk, +, -, parantez yok sayilir).
+        if (preg_match('/^[0-9\s()+.\-]+$/', $q) === 1) {
+            $digits = (string) preg_replace('/\D+/', '', $q);
+            if ($digits !== '' && $digits === (string) (int) $row['id']) {
+                $matched[] = 'Panel ID';
+            }
+            if (strlen($digits) >= 3) {
+                $phoneDigits = (string) preg_replace('/\D+/', '', (string) ($row['tel'] ?? ''));
+                // 0 / 90 / 0090 on ekleri aramada fark yaratmasin.
+                $needle = strlen($digits) >= 10 ? substr($digits, -10) : ltrim($digits, '0');
+                if ($needle !== '' && strpos($phoneDigits, $needle) !== false) {
+                    $matched[] = 'Telefon';
+                }
+                if (strpos((string) preg_replace('/\D+/', '', (string) ($row['tc'] ?? '')), $digits) !== false) {
+                    $matched[] = 'TC kimlik no';
+                }
+                if (strpos((string) preg_replace('/\D+/', '', (string) ($row['vkN'] ?? '')), $digits) !== false) {
+                    $matched[] = 'VKN';
+                }
+            }
+        }
+
+        $ibanNeedle = strtoupper((string) preg_replace('/[^A-Za-z0-9]+/', '', $q));
+        if (strlen($ibanNeedle) >= 4 && preg_match('/[0-9]/', $ibanNeedle) === 1) {
+            foreach ($ibans as $iban) {
+                if (strpos($iban, $ibanNeedle) !== false) {
+                    $matched[] = 'IBAN';
+                    break;
+                }
+            }
+        }
+
+        $words = array_values(array_filter(array_map([$this, 'textKey'], preg_split('/\s+/u', $q) ?: []), static function (string $word): bool {
+            return $word !== '';
+        }));
+        if ($words === []) {
+            return $matched;
+        }
+
+        $fields = [
+            'Ad soyad' => $this->textKey((string) ($row['ad'] ?? '') . (string) ($row['soyad'] ?? '')),
+            'Unvan' => $this->textKey((string) ($row['vkUnvan'] ?? '')),
+            'E-posta' => $this->textKey((string) ($row['email'] ?? '')),
+        ];
+        $villaText = [];
+        foreach ($villas as $villa) {
+            $villaText[] = $this->textKey($villa['title']) . ' ' . $this->textKey($villa['code']);
+        }
+        $fields['Villa'] = implode(' ', $villaText);
+
+        $textMatched = [];
+        foreach ($words as $word) {
+            $found = false;
+            foreach ($fields as $label => $text) {
+                if ($text !== '' && strpos($text, $word) !== false) {
+                    $textMatched[$label] = true;
+                    $found = true;
+                }
+            }
+            if (!$found) {
+                return $matched;
+            }
+        }
+
+        return array_values(array_unique(array_merge($matched, array_keys($textMatched))));
+    }
+
+    /**
+     * Silinmemis villalar, ev sahibi id'sine gore.
+     *
+     * @return array<int,array<int,array{title:string,code:string}>>
+     */
+    private function villasByOwner(PDO $pdo): array
+    {
+        $code = $this->hasHomesColumn($pdo, 'evkodu') ? 'homes.evkodu' : "N''";
+        $deleted = $this->hasHomesColumn($pdo, 'isdeleted') ? ' AND ISNULL(homes.isDeleted, 0) = 0' : '';
+        $stmt = $pdo->query(
+            "SELECT TRY_CONVERT(int, homes.evsahibi) AS owner_id, homes.baslik, {$code} AS evkodu
+             FROM homes
+             WHERE TRY_CONVERT(int, homes.evsahibi) > 0{$deleted}
+             ORDER BY homes.baslik, homes.id"
+        );
+        $result = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $result[(int) $row['owner_id']][] = [
+                'title' => trim((string) ($row['baslik'] ?? '')),
+                'code' => trim((string) ($row['evkodu'] ?? '')),
+            ];
+        }
+
+        return $result;
+    }
+
+    /**
+     * @return array<int,string[]>
+     */
+    private function ibansByOwner(PDO $pdo): array
+    {
+        if (!isset($this->ownerAccountColumns($pdo)['iban'])) {
+            return [];
+        }
+        $stmt = $pdo->query('SELECT TRY_CONVERT(int, h.kullanici) AS owner_id, h.iban FROM hesaplar h WHERE TRY_CONVERT(int, h.kullanici) > 0');
+        $result = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $key = $this->ibanKey((string) ($row['iban'] ?? ''));
+            if ($key !== '') {
+                $result[(int) $row['owner_id']][] = $key;
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * Tek ev sahibi (pasif olanlar da doner; aktif alanina bakin).
+     *
+     * @Get("detail")
+     * @query ownerId int required Paneldeki ev sahibi id'si (kullanici.id)
+     */
+    public function detail(): void
+    {
+        $ownerId = $this->queryId('ownerId');
+        $pdo = $this->db->pdo();
+
+        $this->response->success(['homeowner' => $this->requireOwner($pdo, $ownerId)]);
+    }
+
+    /**
+     * Ev sahibini gunceller. Sadece body'de gonderilen alanlar degisir (ad/soyad ya da name, tel, email, adres).
+     * Telefon baska bir ev sahibinde kayitliysa guncellenmez (cift kayit olmasin).
+     *
+     * @Post("update")
+     * @body ownerId int required Paneldeki ev sahibi id'si
+     * @body name string Ad soyad (ad/soyad verilmezse buradan bolunur: son kelime soyad)
+     * @body ad string Ad
+     * @body soyad string Soyad
+     * @body tel string Telefon
+     * @body email string E-posta
+     * @body adres string Adres
+     * @body aktif int Sadece 1: pasif ev sahibini tekrar aktif eder (pasife almak icin homeowner/delete)
+     */
+    public function update(): void
+    {
+        $ownerId = $this->bodyId('ownerId');
+        $pdo = $this->db->pdo();
+        $before = $this->requireOwner($pdo, $ownerId);
+        $columns = $this->kullaniciColumns($pdo);
+        $body = $this->request->json();
+        $has = function (array $keys) use ($body): bool {
+            foreach ($keys as $key) {
+                if (array_key_exists($key, $body)) {
+                    return true;
+                }
+            }
+
+            return false;
+        };
+
+        $values = [];
+        if ($has(['ad', 'soyad'])) {
+            $ad = $has(['ad']) ? $this->cleanName((string) $this->inputAny(['ad'], '')) : (string) $before['ad'];
+            $soyad = $has(['soyad']) ? $this->cleanName((string) $this->inputAny(['soyad'], '')) : (string) $before['soyad'];
+            $values['ad'] = $ad;
+            $values['soyad'] = $soyad;
+        } elseif ($has(['name'])) {
+            $split = $this->splitName((string) $this->inputAny(['name'], ''));
+            $values['ad'] = $split['ad'];
+            $values['soyad'] = $split['soyad'];
+        }
+        if (isset($values['ad']) && !$this->hasLetter($values['ad'] . $values['soyad'])) {
+            throw new HttpException('Ev sahibi adı harf içermeli.', 'VALIDATION', 422);
+        }
+
+        if ($has(['tel'])) {
+            $tel = trim((string) $this->inputAny(['tel'], ''));
+            $phoneKey = $this->phoneKey($tel);
+            if ($phoneKey !== '') {
+                $otherId = $this->findOwnerByPhone($pdo, $phoneKey, $ownerId);
+                if ($otherId > 0) {
+                    throw new HttpException(sprintf('Bu telefon başka bir ev sahibinde kayıtlı (#%d).', $otherId), 'VALIDATION', 422);
+                }
+            }
+            $values['tel'] = $tel !== '' ? $tel : null;
+        }
+        if ($has(['email']) && isset($columns['email'])) {
+            $email = trim((string) $this->inputAny(['email'], ''));
+            if ($email !== '' && !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+                throw new HttpException('E-posta adresi geçersiz.', 'VALIDATION', 422);
+            }
+            $values['email'] = $email !== '' ? $email : null;
+        }
+        if ($has(['adres']) && isset($columns['adres'])) {
+            $adres = trim((string) $this->inputAny(['adres'], ''));
+            $values['adres'] = $adres !== '' ? $adres : null;
+        }
+
+        if ($has(['aktif']) && isset($columns['aktif'])) {
+            if ((int) $this->inputAny(['aktif'], 0) !== 1) {
+                throw new HttpException('Ev sahibi pasife alınırken silme ucu kullanılmalı.', 'VALIDATION', 422);
+            }
+            $values['aktif'] = 1;
+        }
+
+        if ($values === []) {
+            throw new HttpException('Güncellenecek alan gönderilmedi.', 'VALIDATION', 422);
+        }
+
+        $sets = [];
+        $params = [':id' => $ownerId];
+        foreach ($values as $column => $value) {
+            // NOT NULL kolona NULL yazilmasin.
+            if ($value === null && isset($columns[$column]) && !$columns[$column]) {
+                $value = '';
+            }
+            $sets[] = "{$column} = :{$column}";
+            $params[':' . $column] = $value;
+        }
+        $pdo->prepare('UPDATE dbo.kullanici SET ' . implode(', ', $sets) . ' WHERE id = :id AND yetki = 2')->execute($params);
+
+        $after = $this->fetchOwner($pdo, $ownerId);
+        $changes = [];
+        foreach (['name' => 'Ad soyad', 'phone' => 'Telefon', 'email' => 'E-posta', 'address' => 'Adres', 'aktif' => 'Aktif'] as $key => $label) {
+            if ((string) ($before[$key] ?? '') !== (string) ($after[$key] ?? '')) {
+                $changes[] = sprintf('%s: %s -> %s', $label, (string) ($before[$key] ?? ''), (string) ($after[$key] ?? ''));
+            }
+        }
+        $this->writeLog($pdo, 'ev_sahibi_guncelle', $ownerId, sprintf(
+            'Ev sahibi güncellendi: %s #%d%s',
+            (string) $after['name'],
+            $ownerId,
+            $changes !== [] ? ' (' . implode('; ', $changes) . ')' : ''
+        ));
+
+        $this->response->success(['homeowner' => $after]);
+    }
+
+    /**
+     * Ev sahibini pasife alir (aktif = 0). Kayit silinmez: villalar, banka hesaplari ve eski rezervasyonlarin
+     * BTrans IBAN'i bu id'ye bakar. Bagli (silinmemis) villasi varsa yapilmaz; once villalar ayrilmali.
+     *
+     * @Post("delete")
+     * @body ownerId int required Paneldeki ev sahibi id'si
+     */
+    public function delete(): void
+    {
+        $ownerId = $this->bodyId('ownerId');
+        $pdo = $this->db->pdo();
+        $owner = $this->requireOwner($pdo, $ownerId);
+
+        if (!isset($this->kullaniciColumns($pdo)['aktif'])) {
+            throw new HttpException('Bu sitede kullanici.aktif kolonu yok; ev sahibi pasife alınamaz.', 'VALIDATION', 422);
+        }
+
+        $stmt = $pdo->prepare($this->homesSelectSql($pdo, 'TRY_CONVERT(int, homes.evsahibi) = :ownerId', 'homes.id'));
+        $stmt->bindValue(':ownerId', $ownerId, PDO::PARAM_INT);
+        $stmt->execute();
+        $villas = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        if ($villas !== []) {
+            throw new HttpException(sprintf(
+                'Ev sahibine bağlı %d villa var (%s). Önce villaları ayırın.',
+                count($villas),
+                implode(', ', array_map(function (array $row): string {
+                    return trim((string) ($row['baslik'] ?? ''));
+                }, array_slice($villas, 0, 5)))
+            ), 'VALIDATION', 422);
+        }
+
+        if ((int) ($owner['aktif'] ?? 0) !== 0) {
+            $pdo->prepare('UPDATE dbo.kullanici SET aktif = 0 WHERE id = :id AND yetki = 2')->execute([':id' => $ownerId]);
+            $this->writeLog($pdo, 'ev_sahibi_pasif', $ownerId, sprintf('Ev sahibi pasife alındı: %s #%d', (string) $owner['name'], $ownerId));
+        }
+
+        $this->response->success(['deactivated' => true, 'homeowner' => $this->fetchOwner($pdo, $ownerId)]);
+    }
+
+    /**
+     * Iki ev sahibini birlestirir (Natsisa musteri birlestirme). Kaynagin villalari (homes.evsahibi) ve banka hesaplari
+     * (hesaplar.kullanici; hesap id'si degismez, BTrans IBAN baglantisi korunur) hedefe gecer, hedefte bos olan iletisim /
+     * fatura alanlari kaynaktan dolar, kaynak pasife alinir. Kayit silinmez. Tekrar cagrilirsa zarari olmaz.
+     *
+     * @Post("merge")
+     * @body sourceOwnerId int required Birlestirilen (pasife alinacak) ev sahibi id'si
+     * @body targetOwnerId int required Kalan ev sahibi id'si
+     */
+    public function merge(): void
+    {
+        $sourceId = $this->bodyId('sourceOwnerId');
+        $targetId = $this->bodyId('targetOwnerId');
+        if ($sourceId === $targetId) {
+            throw new HttpException('Aynı ev sahibi birleştirilemez.', 'VALIDATION', 422);
+        }
+        $pdo = $this->db->pdo();
+        $source = $this->requireOwner($pdo, $sourceId);
+        $target = $this->requireOwner($pdo, $targetId);
+        $columns = $this->kullaniciColumns($pdo);
+        $hasAccounts = $this->tableExists($pdo, 'hesaplar');
+
+        $pdo->beginTransaction();
+        try {
+            $stmt = $pdo->prepare('SELECT id, baslik FROM homes WITH (UPDLOCK) WHERE TRY_CONVERT(int, evsahibi) = :ownerId ORDER BY id');
+            $stmt->bindValue(':ownerId', $sourceId, PDO::PARAM_INT);
+            $stmt->execute();
+            $villas = $stmt->fetchAll(PDO::FETCH_ASSOC);
+            $update = $pdo->prepare('UPDATE homes SET evsahibi = :ownerId WHERE id = :id');
+            foreach ($villas as $villa) {
+                $update->bindValue(':ownerId', (string) $targetId);
+                $update->bindValue(':id', (int) $villa['id'], PDO::PARAM_INT);
+                $update->execute();
+            }
+
+            $accountIds = [];
+            if ($hasAccounts) {
+                $stmt = $pdo->prepare('SELECT id FROM hesaplar WITH (UPDLOCK) WHERE kullanici = :ownerId ORDER BY id');
+                $stmt->execute([':ownerId' => $sourceId]);
+                $accountIds = array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));
+                $update = $pdo->prepare('UPDATE hesaplar SET kullanici = :ownerId WHERE id = :id');
+                foreach ($accountIds as $accountId) {
+                    $update->execute([':ownerId' => $targetId, ':id' => $accountId]);
+                }
+            }
+
+            // Sadece hedefte bos olan alanlar dolar; dolu alanlar ezilmez. Bu kolonlar her sitede olmayabilir.
+            $sets = [];
+            foreach (['tel', 'email', 'adres', 'tc', 'vkUnvan', 'vkN'] as $column) {
+                if (isset($columns[strtolower($column)])) {
+                    $sets[] = "t.{$column} = CASE WHEN LTRIM(RTRIM(ISNULL(CONVERT(nvarchar(max), t.{$column}), N''))) = N'' THEN s.{$column} ELSE t.{$column} END";
+                }
+            }
+            if (isset($columns['aktif'])) {
+                $sets[] = 't.aktif = CASE WHEN ISNULL(s.aktif, 0) = 1 THEN 1 ELSE t.aktif END';
+            }
+            if ($sets !== []) {
+                $pdo->prepare('UPDATE t SET ' . implode(', ', $sets)
+                    . ' FROM dbo.kullanici t INNER JOIN dbo.kullanici s ON s.id = :sourceId WHERE t.id = :targetId AND t.yetki = 2')
+                    ->execute([':sourceId' => $sourceId, ':targetId' => $targetId]);
+            }
+            if (isset($columns['aktif'])) {
+                $pdo->prepare('UPDATE dbo.kullanici SET aktif = 0 WHERE id = :id AND yetki = 2')->execute([':id' => $sourceId]);
+            }
+            $pdo->commit();
+        } catch (\Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        // Villa bazli kayit: gerekirse hangi villanin kimden geldigi buradan bulunur.
+        foreach ($villas as $villa) {
+            $this->writeLog($pdo, 'ev_sahibi_villa_bagla', (int) $villa['id'], sprintf(
+                'Villa ev sahibine bağlandı: %s -> %s #%d (önceki ev sahibi: %s #%d, birleştirme)',
+                trim((string) ($villa['baslik'] ?? '')),
+                (string) $target['name'],
+                $targetId,
+                (string) $source['name'],
+                $sourceId
+            ));
+        }
+        $this->writeLog($pdo, 'ev_sahibi_birlestir', $targetId, sprintf(
+            'Ev sahibi birleştirildi: %s #%d -> %s #%d (%d villa, banka hesapları: %s)',
+            (string) $source['name'],
+            $sourceId,
+            (string) $target['name'],
+            $targetId,
+            count($villas),
+            $accountIds !== [] ? '#' . implode(', #', $accountIds) : '-'
+        ));
+
+        $this->response->success([
+            'homeowner' => $this->fetchOwner($pdo, $targetId),
+            'movedVillaCount' => count($villas),
+            'movedAccountCount' => count($accountIds),
+        ]);
     }
 
     /** Eslesme puanlari: kesin kimlik alanlari yuksek, isim gibi tekrar edebilen alanlar dusuk. */
@@ -289,21 +827,30 @@ final class HomeownerController extends Controller
     }
 
     /**
-     * Ev sahibine baglanabilecek villalar: ad veya kodla arama (en fazla 30). Su anki ev sahibi de doner.
+     * Ev sahibine baglanabilecek villalar: ad veya kodla arama, sayfali. Su anki ev sahibi de doner.
+     * hasMore: sonraki sayfada villa var mi (toplam sayilmaz).
      *
      * @Get("villa-options")
      * @query q string Villa adi veya kodu
+     * @query page int Sayfa (varsayilan 1)
+     * @query perPage int Sayfa boyutu (varsayilan 30, en fazla 50)
      */
     public function villaOptions(): void
     {
         $pdo = $this->db->pdo();
         $q = trim((string) $this->request->query('q', ''));
+        $page = min(10000, max(1, (int) $this->request->query('page', 1)));
+        $perPage = min(50, max(1, (int) $this->request->query('perPage', 30)));
         $hasCode = $this->hasHomesColumn($pdo, 'evkodu');
         $where = '1 = 1';
         if ($q !== '') {
             $where = $hasCode ? '(homes.baslik LIKE :q OR homes.evkodu LIKE :q2)' : 'homes.baslik LIKE :q';
         }
-        $stmt = $pdo->prepare($this->homesSelectSql($pdo, $where, 'homes.baslik', 30));
+        $stmt = $pdo->prepare($this->homesSelectSql($pdo, $where, sprintf(
+            'homes.baslik, homes.id OFFSET %d ROWS FETCH NEXT %d ROWS ONLY',
+            ($page - 1) * $perPage,
+            $perPage + 1
+        )));
         if ($q !== '') {
             $like = '%' . str_replace(['[', '%', '_'], ['[[]', '[%]', '[_]'], $q) . '%';
             $stmt->bindValue(':q', $like);
@@ -312,9 +859,13 @@ final class HomeownerController extends Controller
             }
         }
         $stmt->execute();
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
         $this->response->success([
-            'villas' => array_map([$this, 'villaRow'], $stmt->fetchAll(PDO::FETCH_ASSOC)),
+            'villas' => array_map([$this, 'villaRow'], array_slice($rows, 0, $perPage)),
+            'page' => $page,
+            'perPage' => $perPage,
+            'hasMore' => count($rows) > $perPage,
         ]);
     }
 
@@ -462,13 +1013,7 @@ final class HomeownerController extends Controller
             }
             $value = trim((string) preg_replace('/\s+/u', ' ', (string) $this->request->input($key, '')));
             if ($key === 'iban') {
-                $value = strtoupper((string) preg_replace('/\s+/', '', $value));
-                if ($value !== '' && !preg_match('/^[A-Z]{2}[0-9]{2}[A-Z0-9]{10,30}$/', $value)) {
-                    throw new HttpException('IBAN geçersiz.', 'VALIDATION', 422);
-                }
-                if (strpos($value, 'TR') === 0 && strlen($value) !== 26) {
-                    throw new HttpException('TR IBAN 26 karakter olmalı.', 'VALIDATION', 422);
-                }
+                $value = $this->cleanIban($value);
             }
             $max = self::OWNER_ACCOUNT_FIELDS[$key][1];
             if (mb_strlen($value, 'UTF-8') > $max) {
@@ -497,17 +1042,7 @@ final class HomeownerController extends Controller
             }
             $message = 'Ev sahibi banka hesabı güncellendi';
         } else {
-            $tableColumns = $this->tableColumns($pdo, 'hesaplar');
-            $values['kullanici'] = $ownerId;
-            if (in_array('aktif', $tableColumns, true)) {
-                $values['aktif'] = 1;
-            }
-            if (in_array('siralama', $tableColumns, true)) {
-                $stmt = $pdo->prepare('SELECT ISNULL(MAX(TRY_CONVERT(int, siralama)), 0) + 1 FROM hesaplar WHERE kullanici = :ownerId');
-                $stmt->execute([':ownerId' => $ownerId]);
-                $values['siralama'] = (int) $stmt->fetchColumn();
-            }
-            $accountId = $this->insertRow($pdo, 'hesaplar', $values);
+            $accountId = $this->insertOwnerAccount($pdo, $ownerId, $values);
             $message = 'Ev sahibine banka hesabı eklendi';
         }
 
@@ -525,6 +1060,41 @@ final class HomeownerController extends Controller
             'id' => $accountId,
             'accounts' => $this->ownerAccounts($pdo, $ownerId),
         ]);
+    }
+
+    /**
+     * Ev sahibine yeni hesap satiri ekler (sira sonda, aktif).
+     *
+     * @param array<string,mixed> $values kolon => deger
+     */
+    private function insertOwnerAccount(PDO $pdo, int $ownerId, array $values): int
+    {
+        $tableColumns = $this->tableColumns($pdo, 'hesaplar');
+        $values['kullanici'] = $ownerId;
+        if (in_array('aktif', $tableColumns, true)) {
+            $values['aktif'] = 1;
+        }
+        if (in_array('siralama', $tableColumns, true)) {
+            $stmt = $pdo->prepare('SELECT ISNULL(MAX(TRY_CONVERT(int, siralama)), 0) + 1 FROM hesaplar WHERE kullanici = :ownerId');
+            $stmt->execute([':ownerId' => $ownerId]);
+            $values['siralama'] = (int) $stmt->fetchColumn();
+        }
+
+        return $this->insertRow($pdo, 'hesaplar', $values);
+    }
+
+    /** IBAN'i bosluksuz buyuk harfe cevirir; gecersizse VALIDATION firlatir (bos deger gecerli). */
+    private function cleanIban(string $iban): string
+    {
+        $iban = strtoupper((string) preg_replace('/\s+/', '', $iban));
+        if ($iban !== '' && !preg_match('/^[A-Z]{2}[0-9]{2}[A-Z0-9]{10,30}$/', $iban)) {
+            throw new HttpException('IBAN geçersiz.', 'VALIDATION', 422);
+        }
+        if (strpos($iban, 'TR') === 0 && strlen($iban) !== 26) {
+            throw new HttpException('TR IBAN 26 karakter olmalı.', 'VALIDATION', 422);
+        }
+
+        return $iban;
     }
 
     /**
@@ -660,8 +1230,8 @@ final class HomeownerController extends Controller
         return $row;
     }
 
-    /** Villa sorgusu: kod/resim/aktif kolonlari her kurulumda olmayabilir; silinmis villalar (isDeleted) gelmez. */
-    private function homesSelectSql(PDO $pdo, string $where, string $orderBy, int $top = 0): string
+    /** Villa sorgusu: kod/resim/aktif/bolge/kapasite kolonlari her kurulumda olmayabilir; silinmis villalar (isDeleted) gelmez. */
+    private function homesSelectSql(PDO $pdo, string $where, string $orderBy): string
     {
         $code = $this->hasHomesColumn($pdo, 'evkodu') ? 'homes.evkodu' : "N''";
         $image = $this->hasHomesColumn($pdo, 'resim') ? 'homes.resim' : "N''";
@@ -669,13 +1239,26 @@ final class HomeownerController extends Controller
         if ($this->hasHomesColumn($pdo, 'isdeleted')) {
             $where = "({$where}) AND ISNULL(homes.isDeleted, 0) = 0";
         }
-        $topSql = $top > 0 ? 'TOP ' . $top . ' ' : '';
+        // Bolge: "Ilce / Mahalle" gibi ust bolge + bolge.
+        $hasRegion = $this->hasHomesColumn($pdo, 'emlak_bolgesi');
+        $region = $hasRegion ? 'bolge.baslik AS bolge, ust_bolge.baslik AS ust_bolge' : 'NULL AS bolge, NULL AS ust_bolge';
+        $regionJoin = $hasRegion
+            ? 'LEFT JOIN destinations bolge ON bolge.id = TRY_CONVERT(int, homes.emlak_bolgesi)
+                LEFT JOIN destinations ust_bolge ON ust_bolge.id = TRY_CONVERT(int, bolge.cat)'
+            : '';
+        $details = [];
+        foreach (['kisi', 'yatak_odasi', 'banyo'] as $column) {
+            $details[] = ($this->hasHomesColumn($pdo, $column) ? "homes.{$column}" : 'NULL') . " AS {$column}";
+        }
+        $detailSql = implode(', ', $details);
 
-        return "SELECT {$topSql}homes.id, homes.baslik, {$code} AS evkodu, {$image} AS resim, {$active} AS aktif,
+        return "SELECT homes.id, homes.baslik, {$code} AS evkodu, {$image} AS resim, {$active} AS aktif,
+                       {$region}, {$detailSql},
                        ISNULL(TRY_CONVERT(int, homes.evsahibi), 0) AS evsahibi_id,
                        LTRIM(RTRIM(ISNULL(es.ad, N'') + N' ' + ISNULL(es.soyad, N''))) AS evsahibi_adi
                 FROM homes
                 LEFT JOIN dbo.kullanici es ON es.id = TRY_CONVERT(int, homes.evsahibi) AND TRY_CONVERT(int, homes.evsahibi) > 0
+                {$regionJoin}
                 WHERE {$where}
                 ORDER BY {$orderBy}";
     }
@@ -698,6 +1281,10 @@ final class HomeownerController extends Controller
             'active' => ($row['aktif'] ?? null) === null ? null : (int) $row['aktif'] === 1,
             'ownerId' => $ownerId > 0 ? $ownerId : null,
             'ownerName' => $ownerId > 0 ? trim((string) ($row['evsahibi_adi'] ?? '')) : null,
+            'region' => implode(' / ', array_filter([trim((string) ($row['ust_bolge'] ?? '')), trim((string) ($row['bolge'] ?? ''))], 'strlen')),
+            'capacity' => (int) ($row['kisi'] ?? 0) ?: null,
+            'bedrooms' => (int) ($row['yatak_odasi'] ?? 0) ?: null,
+            'bathrooms' => (int) ($row['banyo'] ?? 0) ?: null,
         ];
     }
 
@@ -771,11 +1358,29 @@ final class HomeownerController extends Controller
         return $columns;
     }
 
-    private function findOwnerByPhone(PDO $pdo, string $phoneKey): int
+    /**
+     * Ayni telefonlu tum ev sahipleri (onExisting = ask).
+     *
+     * @return array<int,array<string,mixed>>
+     */
+    private function findOwnersByPhone(PDO $pdo, string $phoneKey): array
+    {
+        $stmt = $pdo->query("SELECT id, tel FROM dbo.kullanici WHERE yetki = 2 AND tel IS NOT NULL AND LTRIM(RTRIM(tel)) <> '' ORDER BY id DESC");
+        $owners = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            if ($this->phoneKey((string) ($row['tel'] ?? '')) === $phoneKey) {
+                $owners[] = $this->fetchOwner($pdo, (int) $row['id']);
+            }
+        }
+
+        return $owners;
+    }
+
+    private function findOwnerByPhone(PDO $pdo, string $phoneKey, int $excludeId = 0): int
     {
         $stmt = $pdo->query("SELECT id, tel FROM dbo.kullanici WHERE yetki = 2 AND tel IS NOT NULL AND LTRIM(RTRIM(tel)) <> '' ORDER BY id DESC");
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
-            if ($this->phoneKey((string) ($row['tel'] ?? '')) === $phoneKey) {
+            if ((int) $row['id'] !== $excludeId && $this->phoneKey((string) ($row['tel'] ?? '')) === $phoneKey) {
                 return (int) $row['id'];
             }
         }
