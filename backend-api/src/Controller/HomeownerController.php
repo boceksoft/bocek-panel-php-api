@@ -16,6 +16,7 @@ use PDO;
  *   GET  /backend-api/homeowner/detail -> tek ev sahibi (id ile)
  *   POST /backend-api/homeowner/update -> ad / soyad / tel / email / adres gunceller
  *   POST /backend-api/homeowner/delete -> ev sahibini pasife alir (aktif = 0; kayit silinmez)
+ *   POST /backend-api/homeowner/merge -> iki ev sahibini birlestirir (villalar ve hesaplar hedefe gecer, kaynak pasif)
  *   POST /backend-api/homeowner/match -> Natsisa kisisine en cok benzeyen ev sahipleri (puanli)
  *   GET  /backend-api/homeowner/villas -> ev sahibine bagli villalar (homes.evsahibi)
  *   GET  /backend-api/homeowner/villa-options -> baglanabilecek villalar (arama)
@@ -557,6 +558,106 @@ final class HomeownerController extends Controller
         }
 
         $this->response->success(['deactivated' => true, 'homeowner' => $this->fetchOwner($pdo, $ownerId)]);
+    }
+
+    /**
+     * Iki ev sahibini birlestirir (Natsisa musteri birlestirme). Kaynagin villalari (homes.evsahibi) ve banka hesaplari
+     * (hesaplar.kullanici; hesap id'si degismez, BTrans IBAN baglantisi korunur) hedefe gecer, hedefte bos olan iletisim /
+     * fatura alanlari kaynaktan dolar, kaynak pasife alinir. Kayit silinmez. Tekrar cagrilirsa zarari olmaz.
+     *
+     * @Post("merge")
+     * @body sourceOwnerId int required Birlestirilen (pasife alinacak) ev sahibi id'si
+     * @body targetOwnerId int required Kalan ev sahibi id'si
+     */
+    public function merge(): void
+    {
+        $sourceId = $this->bodyId('sourceOwnerId');
+        $targetId = $this->bodyId('targetOwnerId');
+        if ($sourceId === $targetId) {
+            throw new HttpException('Aynı ev sahibi birleştirilemez.', 'VALIDATION', 422);
+        }
+        $pdo = $this->db->pdo();
+        $source = $this->requireOwner($pdo, $sourceId);
+        $target = $this->requireOwner($pdo, $targetId);
+        $columns = $this->kullaniciColumns($pdo);
+        $hasAccounts = $this->tableExists($pdo, 'hesaplar');
+
+        $pdo->beginTransaction();
+        try {
+            $stmt = $pdo->prepare('SELECT id, baslik FROM homes WITH (UPDLOCK) WHERE TRY_CONVERT(int, evsahibi) = :ownerId ORDER BY id');
+            $stmt->bindValue(':ownerId', $sourceId, PDO::PARAM_INT);
+            $stmt->execute();
+            $villas = $stmt->fetchAll(PDO::FETCH_ASSOC);
+            $update = $pdo->prepare('UPDATE homes SET evsahibi = :ownerId WHERE id = :id');
+            foreach ($villas as $villa) {
+                $update->bindValue(':ownerId', (string) $targetId);
+                $update->bindValue(':id', (int) $villa['id'], PDO::PARAM_INT);
+                $update->execute();
+            }
+
+            $accountIds = [];
+            if ($hasAccounts) {
+                $stmt = $pdo->prepare('SELECT id FROM hesaplar WITH (UPDLOCK) WHERE kullanici = :ownerId ORDER BY id');
+                $stmt->execute([':ownerId' => $sourceId]);
+                $accountIds = array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));
+                $update = $pdo->prepare('UPDATE hesaplar SET kullanici = :ownerId WHERE id = :id');
+                foreach ($accountIds as $accountId) {
+                    $update->execute([':ownerId' => $targetId, ':id' => $accountId]);
+                }
+            }
+
+            // Sadece hedefte bos olan alanlar dolar; dolu alanlar ezilmez. Bu kolonlar her sitede olmayabilir.
+            $sets = [];
+            foreach (['tel', 'email', 'adres', 'tc', 'vkUnvan', 'vkN'] as $column) {
+                if (isset($columns[strtolower($column)])) {
+                    $sets[] = "t.{$column} = CASE WHEN LTRIM(RTRIM(ISNULL(CONVERT(nvarchar(max), t.{$column}), N''))) = N'' THEN s.{$column} ELSE t.{$column} END";
+                }
+            }
+            if (isset($columns['aktif'])) {
+                $sets[] = 't.aktif = CASE WHEN ISNULL(s.aktif, 0) = 1 THEN 1 ELSE t.aktif END';
+            }
+            if ($sets !== []) {
+                $pdo->prepare('UPDATE t SET ' . implode(', ', $sets)
+                    . ' FROM dbo.kullanici t INNER JOIN dbo.kullanici s ON s.id = :sourceId WHERE t.id = :targetId AND t.yetki = 2')
+                    ->execute([':sourceId' => $sourceId, ':targetId' => $targetId]);
+            }
+            if (isset($columns['aktif'])) {
+                $pdo->prepare('UPDATE dbo.kullanici SET aktif = 0 WHERE id = :id AND yetki = 2')->execute([':id' => $sourceId]);
+            }
+            $pdo->commit();
+        } catch (\Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        // Villa bazli kayit: gerekirse hangi villanin kimden geldigi buradan bulunur.
+        foreach ($villas as $villa) {
+            $this->writeLog($pdo, 'ev_sahibi_villa_bagla', (int) $villa['id'], sprintf(
+                'Villa ev sahibine bağlandı: %s -> %s #%d (önceki ev sahibi: %s #%d, birleştirme)',
+                trim((string) ($villa['baslik'] ?? '')),
+                (string) $target['name'],
+                $targetId,
+                (string) $source['name'],
+                $sourceId
+            ));
+        }
+        $this->writeLog($pdo, 'ev_sahibi_birlestir', $targetId, sprintf(
+            'Ev sahibi birleştirildi: %s #%d -> %s #%d (%d villa, banka hesapları: %s)',
+            (string) $source['name'],
+            $sourceId,
+            (string) $target['name'],
+            $targetId,
+            count($villas),
+            $accountIds !== [] ? '#' . implode(', #', $accountIds) : '-'
+        ));
+
+        $this->response->success([
+            'homeowner' => $this->fetchOwner($pdo, $targetId),
+            'movedVillaCount' => count($villas),
+            'movedAccountCount' => count($accountIds),
+        ]);
     }
 
     /** Eslesme puanlari: kesin kimlik alanlari yuksek, isim gibi tekrar edebilen alanlar dusuk. */
