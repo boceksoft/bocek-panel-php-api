@@ -84,6 +84,11 @@ return [
     // Bkz. src/Controller/FaqController.php
     'faq_management' => false,
 
+    // true: Icerik Yonetimi > Resmi Tatiller ekrani acilir (dbo.ResmiTatiller; simdilik sadece Villacınız). Tatiller sitedeki
+    // resmi tatil yil sayfasinda ve tatil planlayicida gosterilir. false (varsayilan): menude yok, uclar FEATURE_DISABLED
+    // doner, tabloya dokunulmaz. Villa Kiralama > Config ekranindan degistirilir. Bkz. src/Controller/PublicHolidaysController.php
+    'public_holidays' => false,
+
     // true: promosyon kodu sadece secilen villalarda gecerli olabilir. Promosyon Kodlari ekraninda "Gecerli villalar"
     // secimi cikar; secim dbo.promotionCodeHomes'a yazilir (kolon setup'i olusturur). Villa secilmeyen kod eskisi gibi tum
     // villalarda gecerlidir. Fiyat hesabi (calculate) kodu secilmeyen villada uygulamaz.
@@ -243,6 +248,10 @@ return [
     // true ise Guest movements listesinde ev sahibi adi/teli bos geldiginde
     // homes.BakimciAd ve homes.BakimciTel fallback olarak kullanilir.
     'guest_movements_use_caretaker_owner_fallback' => false,
+
+    // Guest movements listesindeki google_yorum_linki kolonu: sitenin Google isletme yorum adresi
+    // (orn. https://g.page/r/XXXX/review). Bos birakilirsa kolon bos gelir. Natsisa Operasyon cikis/yorum sablonlari kullanir.
+    'guest_movements_google_review_url' => '',
 
     // Link olustururken redirect hedefinde kullanilan arama sayfasi sorgusu.
     // Sorgu ilk satirdaki "url" alanindan arama sayfasi yolunu okumalidir.
@@ -602,11 +611,13 @@ return [
         'categories_icon_upload' => 'bool',
         'seo_meta_keywords' => 'bool',
         'faq_management' => 'bool',
+        'public_holidays' => 'bool',
         'promotion_code_homes' => 'bool',
         'homes_discount_type' => 'bool',
         'homes_discount_types' => 'array',
         'guest_movements_home_id_column' => 'bool',
         'guest_movements_use_caretaker_owner_fallback' => 'bool',
+        'guest_movements_google_review_url' => 'string',
         'links_search_page_url' => 'string',
         'site_search_url' => 'array',
         'site_search_params' => 'array',
