@@ -6,6 +6,7 @@ namespace App\Controller;
 
 use App\Core\HttpException;
 use App\Support\ReservationDiscountModel;
+use App\Support\ReservationPoolColumns;
 use PDO;
 
 /*
@@ -296,7 +297,14 @@ final class ReservationUpdateController extends Controller
         }
 
         $discount = ReservationDiscountModel::config(array_replace(self::DISCOUNT_DEFAULTS, is_array($this->app['reservation_discount'] ?? null) ? $this->app['reservation_discount'] : []));
-        $extras = array_replace_recursive(self::EXTRAS_DEFAULTS, is_array($this->app['reservation_extras'] ?? null) ? $this->app['reservation_extras'] : []);
+        $localExtras = is_array($this->app['reservation_extras'] ?? null) ? $this->app['reservation_extras'] : [];
+        $extras = ReservationPoolColumns::resolve(
+            array_replace_recursive(self::EXTRAS_DEFAULTS, $localExtras),
+            $localExtras,
+            function (string $name) use ($kayitlar): bool {
+                return $this->column($kayitlar, $name) !== '';
+            }
+        );
         $siteTwo = (int) ($reservation['site'] ?? 0) === 2;
         $included = $siteTwo ? 'Included Price' : 'Fiyata Dahil';
         $free = $siteTwo ? 'Free' : 'Ücretsiz';
