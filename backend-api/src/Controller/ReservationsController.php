@@ -999,7 +999,7 @@ INNER JOIN dolu ON dolu.kayitid = kayitlar.id
         } else {
             $digits = ltrim($digits, '0');
         }
-        if (strlen($digits) < 7) {
+        if (strlen($digits) < 4) {
             return ['', []];
         }
         $clean = static function (string $col): string {
