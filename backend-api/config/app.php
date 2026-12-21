@@ -28,6 +28,11 @@ return [
     // Villa Kiralama > Config ekranindan degistirilir.
     'homes_search_capacity_at_least' => false,
 
+    // Teklif linki suresi: true ise link olustururken sure secilince redirects.expiredMode=1 yazilir,
+    // link secilen sure dolunca calismaz. Sadece sitesi bu kontrolu yapan firmalarda acilmali.
+    // false (varsayilan): eskisi gibi expiredMode=0, linkler suresiz. Villa Kiralama > Config ekranindan degistirilir.
+    'links_expiry_enabled' => false,
+
     // Teklif Al / katalog villa aramasinda varsayilan siralama.
     // false (varsayilan): gelismis siralama (tarih secilince musaitler once, kisi filtresinde kisi grubu,
     // "sadece bizde" + bosluk onceligi, sonra homes.siralama).
@@ -588,6 +593,7 @@ return [
         'homes_save_incomplete' => 'bool',
         'homes_notify_person' => 'bool',
         'homes_search_capacity_at_least' => 'bool',
+        'links_expiry_enabled' => 'bool',
         'homes_search_simple_order' => 'bool',
         'homes_meta_title_min_length' => 'int',
         'homes_kategori_comma_space' => 'bool',
