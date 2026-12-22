@@ -4929,6 +4929,15 @@ CREATE TABLE [dbo].[HomePaymentSettings]
 END;
 GO
 
+-- Villaya ozel havale hesaplari: hesaplar.id listesi (virgullu, "3,7"). NULL = devral (Hemen Kirala -> villanin Normal ayari ->
+-- bildirim ayarindaki hesaplar). Rezervasyona kopyalanmaz; bildirim gonderilirken okunur (ReservationdetailController mailBilgileri).
+IF OBJECT_ID(N'[dbo].[HomePaymentSettings]', N'U') IS NOT NULL
+    AND COL_LENGTH(N'[dbo].[HomePaymentSettings]', N'BankAccountIds') IS NULL
+BEGIN
+ALTER TABLE [dbo].[HomePaymentSettings] ADD [BankAccountIds] nvarchar(500) NULL;
+END;
+GO
+
 -- Villanin cozulmus odeme ayari (sadece villa katmani): her zaman tek satir doner; NULL alan = sitenin genel ayarini kullan.
 -- @directly = 1: Hemen Kirala satiri once, eksik alan Normal satirdan.
 IF OBJECT_ID(N'[dbo].[fnHomePaymentSettings]', N'IF') IS NULL

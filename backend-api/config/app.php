@@ -101,6 +101,12 @@ return [
     // degistirilir. Bkz. src/Support/PromotionCodeHomes.php
     'promotion_code_homes' => false,
 
+    // true: ilan detayinda "Odeme Ayarlari" bolumu cikar; villaya ozel POS / taksit ayari dbo.HomePaymentSettings'e yazilir
+    // (kolon setup'i olusturur). Sadece sitesi bu tabloyu okuyan firmalarda acin (Villacınız, Villavillam).
+    // false (varsayilan): bolum gosterilmez, ayar kaydedilemez; daha once kaydedilmis villa ayarlari silinmez ve gecerli kalir.
+    // Villa Kiralama > Config ekranindan degistirilir. Bkz. src/Controller/HomePaymentSettingsController.php
+    'home_payment_settings' => false,
+
     // Ilan detayinda (yeni ilan / duzenleme) gosterilecek site-ozel ek homes alanlari. Her panelde olmayan alanlar
     // oldugu icin varsayilan bos; Villa Kiralama > Config ekranindan secilir. Katalog: src/Support/HomesExtraFields.php
     // takvimadi, orj_ad, ekstra, rez_takibi, rez_takip_yeri, rez_takip_yeri_adi, oda_sayisi, m2, kat_sayisi,
@@ -619,6 +625,7 @@ return [
         'faq_management' => 'bool',
         'public_holidays' => 'bool',
         'promotion_code_homes' => 'bool',
+        'home_payment_settings' => 'bool',
         'homes_discount_type' => 'bool',
         'homes_discount_types' => 'array',
         'guest_movements_home_id_column' => 'bool',

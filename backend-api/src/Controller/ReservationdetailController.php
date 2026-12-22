@@ -907,6 +907,13 @@ final class ReservationdetailController extends Controller
             // Sitenin tüm banka hesapları, her biri panelin mail kutusu (HTML) ile. Hangilerinin maile gireceği
             // Natsisa bildirim ayarında seçilir (seçim yoksa hepsi).
             'bankaHesaplari' => $this->mailBankAccounts($pdo, $english, $site['cdn'], $mailSettings, $siteId),
+            // Villaya özel havale hesapları (ilan > Ödeme Ayarları; Hemen Kirala -> villanın Normal ayarı). Doluysa Natsisa
+            // bildirim ayarındaki seçim yerine bunlar kullanılır; boş = villada seçim yok.
+            'villaBankaIds' => \App\Support\HomePaymentSettings::overrides(
+                $pdo,
+                $homeId,
+                (int) (array_change_key_case($reservation, CASE_LOWER)['bookabledirectly'] ?? 0) === 1
+            )['bankAccountIds'] ?? [],
             // Panelde rezervasyona seçilmiş banka hesabı (kayitlar.banka; 0 = seçilmemiş).
             'seciliBankaId' => (int) ($reservation['banka'] ?? 0),
         ];

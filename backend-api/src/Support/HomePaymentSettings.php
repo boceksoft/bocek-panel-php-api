@@ -11,6 +11,8 @@ use PDO;
  *   Mode 0 = Normal (talep / rezervasyon), Mode 1 = Hemen Kirala (CalendarHomes.BookableDirectly ile gelen rezervasyon).
  * Her alan NULL = devral. Cozum sirasi: Hemen Kirala -> villanin Normal satiri -> sitenin genel ayari (genel{dbtable}).
  * InstallmentVirtualPosId 0 = Otomatik (tum bankalar). Site API'leri ayni kurali dbo.fnHomePaymentSettings ile uygular.
+ * BankAccountIds (havale hesaplari, hesaplar.id listesi) rezervasyona kopyalanmaz; bildirim gonderilirken okunur ve bildirim
+ * ayarindaki hesap secimini ezer (ReservationdetailController mailBilgileri.villaBankaIds).
  * Kullanan yerler: HomePaymentSettingsController (panel ekrani), ReservationsCreateController ve VirtualPosController
  * (panelden acilan rezervasyon; Normal mod).
  */
@@ -27,6 +29,7 @@ final class HomePaymentSettings
         'installment' => 'Installment',
         'installmentVirtualPosId' => 'InstallmentVirtualPosId',
         'maxInstallmentCount' => 'MaxInstallmentCount',
+        'bankAccountIds' => 'BankAccountIds',
     ];
 
     public static function tableExists(PDO $pdo): bool
@@ -36,6 +39,30 @@ final class HomePaymentSettings
         } catch (\Throwable $e) {
             return false;
         }
+    }
+
+    /** BankAccountIds kolonu sonradan eklendi; setup calismamis kurulumda yoktur. */
+    public static function bankAccountsSupported(PDO $pdo): bool
+    {
+        try {
+            return SchemaColumns::exists($pdo, 'dbo.' . self::TABLE, 'BankAccountIds');
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
+    /**
+     * "3,7" -> [3, 7]; bos / gecersiz -> null (devral).
+     *
+     * @return array<int,int>|null
+     */
+    public static function parseIds($value): ?array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', explode(',', (string) $value)), static function (int $id): bool {
+            return $id > 0;
+        })));
+
+        return $ids !== [] ? $ids : null;
     }
 
     /** Bos ayar: her alan null (devral). */
@@ -138,6 +165,7 @@ final class HomePaymentSettings
             'installment' => ($row['installment'] ?? null) === null ? null : (int) $row['installment'] === 1,
             'installmentVirtualPosId' => $int($row['installmentvirtualposid'] ?? null, 0),
             'maxInstallmentCount' => $int($row['maxinstallmentcount'] ?? null, 1),
+            'bankAccountIds' => self::parseIds($row['bankaccountids'] ?? null),
         ];
     }
 }
