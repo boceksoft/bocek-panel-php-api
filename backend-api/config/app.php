@@ -534,6 +534,8 @@ return [
 
     // Tekil kolonlar genel suffix'ten farkliysa burada override edilebilir.
     // Ornek: [2 => ['doviz' => '', 'kur' => '_s2']]
+    // [2 => ['aktif' => '']]: 2. site de ana homes.aktif kolonunu kullanir (ilan listesinde tek ortak aktif/pasif dugmesi).
+    // Ayar yoksa aktif_s2 kolonu varsa ayri, yoksa ortak sayilir. Config ekranindan degistirilebilir.
     'site_field_suffixes' => [
         3 => [
             'depozito' => '',
@@ -643,6 +645,7 @@ return [
         'calculate_reservation_url' => 'array',
         'links_reservation_url' => 'array',
         'site_column_suffixes' => 'array',
+        'site_field_suffixes' => 'array',
         'site_languages' => 'array',
         'calculate_prices_same_across_sites' => 'bool',
         'calculate_heating_price_is_weekly' => 'bool',
