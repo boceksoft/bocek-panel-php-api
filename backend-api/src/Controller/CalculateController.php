@@ -554,6 +554,11 @@ final class CalculateController extends Controller
         $rateId = $this->lastRateId($pdo);
         $uzanti = $this->fieldSuffix($site);
         $depozitoSuffix = $this->fieldSuffix($site, 'depozito');
+        // Komisyon orani her firmada site bazli degil (Villaciniz'da kazancorani_s2 yok): kolon yoksa ana kolon okunur.
+        $kazancSuffix = $this->fieldSuffix($site, 'kazancorani');
+        if ($kazancSuffix !== '' && !$this->hasColumn($pdo, 'dbo.homes', 'kazancorani' . $kazancSuffix)) {
+            $kazancSuffix = '';
+        }
         $priceSite = $this->priceSiteId($site);
         // sezonlar / sonDakika tarihleri iki bicimde olabilir (gg.aa.yyyy, yyyy-aa-gg).
         $anyTarih1 = \App\Support\SqlDate::any('tarih1');
@@ -650,7 +655,7 @@ SELECT
     " . $this->homeTitleSql('h', "h.baslik{$uzanti}") . " AS baslik,
     -- Temizlik ucreti ve hasar depozitosu ekstra_doviz'de (bos/yoksa villanin dovizinde) girilir; hedef dovize cevrilir.
     ISNULL(TRY_CONVERT(decimal(18, 2), NULLIF(CONVERT(varchar(64), h.hasar{$uzanti}), '')), 0) * {$extraBuySql} AS hasar,
-    h.kazancorani{$uzanti} AS kazancorani,
+    h.kazancorani{$kazancSuffix} AS kazancorani,
     ISNULL(ToC.CurrencyName, h.doviz{$uzanti}) AS CurrencyName,
     ISNULL(ToC.CurrencyCode, h.doviz{$uzanti}) AS CurrencyCode,
     h.id,
