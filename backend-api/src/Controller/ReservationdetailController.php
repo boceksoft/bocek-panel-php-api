@@ -196,6 +196,8 @@ final class ReservationdetailController extends Controller
         $detailSections['ipEngel'] = $this->ipBlockInfo($reservationIp, $blockListExists, $blockInfo);
         // Oluşturulma: tarih (kayitlar.islem_tarihi) ve oluşturan (Natsisa'dan açıldıysa log'daki kullanıcı).
         $detailSections['olusturma'] = $this->creationInfo($pdo, $id);
+        // Rezervasyonu getiren reklam (UTM / gclid); tablo ya da kayıt yoksa null.
+        $detailSections['olusturma']['reklam'] = \App\Support\ReservationAttribution::forReservation($pdo, $id);
 
         $this->response->success([
             'detay' => $detailSections,

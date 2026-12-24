@@ -4977,3 +4977,28 @@ ALTER TABLE [dbo].[homes] ADD [bilgilendirme_kisisi] tinyint NOT NULL
     CONSTRAINT [DF_homes_bilgilendirme_kisisi] DEFAULT 0;
 END;
 GO
+
+-- Rezervasyon / teklifin geldigi reklam (UTM, gclid). Sitenin on yuz API'si yazar; rezervasyon detayi okur.
+IF OBJECT_ID(N'[dbo].[ReservationAttribution]', N'U') IS NULL
+BEGIN
+CREATE TABLE [dbo].[ReservationAttribution] (
+    [Id] int IDENTITY(1,1) NOT NULL CONSTRAINT [PK_ReservationAttribution] PRIMARY KEY,
+    [KayitlarId] int NULL,
+    [TeklifId] int NULL,
+    [Gclid] nvarchar(255) NULL,
+    [Gbraid] nvarchar(255) NULL,
+    [Wbraid] nvarchar(255) NULL,
+    [Fbclid] nvarchar(500) NULL,
+    [UtmSource] nvarchar(200) NULL,
+    [UtmMedium] nvarchar(200) NULL,
+    [UtmCampaign] nvarchar(200) NULL,
+    [UtmTerm] nvarchar(200) NULL,
+    [UtmContent] nvarchar(200) NULL,
+    [LandingPage] nvarchar(500) NULL,
+    [Referrer] nvarchar(500) NULL,
+    [CreatedAt] datetime NOT NULL CONSTRAINT [DF_ReservationAttribution_CreatedAt] DEFAULT (GETDATE())
+);
+CREATE INDEX [IX_ReservationAttribution_KayitlarId] ON [dbo].[ReservationAttribution] ([KayitlarId]);
+CREATE INDEX [IX_ReservationAttribution_TeklifId] ON [dbo].[ReservationAttribution] ([TeklifId]);
+END;
+GO
