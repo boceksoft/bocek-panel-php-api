@@ -297,6 +297,7 @@ final class HomesManagementController extends Controller
         // Basvuru numarasi (kanun7464.gavelBasvuruNo); kolon olmayan sitelerde bos
         $basvuruSql = \App\Support\SchemaColumns::exists($pdo, 'dbo.kanun7464', 'gavelBasvuruNo') ? "ISNULL(CONVERT(nvarchar(200), gavel.gavelBasvuruNo), N'')" : "N''";
 
+        // Bolge LEFT JOIN: bolgesi bos (emlak_bolgesi NULL / silinmis) villalar da listede gorunsun, eksigi tamamlanabilsin.
         $sql = " 
 SELECT
     COUNT(*) OVER() AS totalCount,
@@ -341,7 +342,7 @@ SELECT
     " . ($hasSeoColumn ? $seoColumn : 'CAST(NULL AS int)') . " AS seo_percent,
     " . ($hasOnlyUsColumn ? 'CONVERT(nvarchar(20), h.sadece_bizde)' : 'CAST(NULL AS nvarchar(20))') . " AS only_us
 FROM homes h
-INNER JOIN destinations d ON d.id = h.emlak_bolgesi
+LEFT JOIN destinations d ON d.id = h.emlak_bolgesi
 LEFT JOIN kanun7464 gavel ON gavel.homeId = h.id
 OUTER APPLY (
     -- Ev sahibi: ilan detayindaki gibi homes.evsahibi -> kullanici
