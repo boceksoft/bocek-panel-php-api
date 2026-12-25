@@ -554,6 +554,11 @@ final class CalculateController extends Controller
         $rateId = $this->lastRateId($pdo);
         $uzanti = $this->fieldSuffix($site);
         $depozitoSuffix = $this->fieldSuffix($site, 'depozito');
+        // Komisyon orani her firmada site bazli degil (Villaciniz'da kazancorani_s2 yok): kolon yoksa ana kolon okunur.
+        $kazancSuffix = $this->fieldSuffix($site, 'kazancorani');
+        if ($kazancSuffix !== '' && !$this->hasColumn($pdo, 'dbo.homes', 'kazancorani' . $kazancSuffix)) {
+            $kazancSuffix = '';
+        }
         $priceSite = $this->priceSiteId($site);
         // sezonlar / sonDakika tarihleri iki bicimde olabilir (gg.aa.yyyy, yyyy-aa-gg).
         $anyTarih1 = \App\Support\SqlDate::any('tarih1');
@@ -576,6 +581,32 @@ final class CalculateController extends Controller
         WHEN (ToC.CurrencyId = 1 OR UPPER(ToC.CurrencyCode) IN ('TRY', 'TL')) AND h.kur{$uzanti} > 0 THEN h.kur{$uzanti}
         ELSE COALESCE(RD.Buy, NULLIF(h.kur{$uzanti}, 0), 1)
     END)";
+
+        // Temizlik ucreti ve hasar depozitosu homes.ekstra_doviz{site soneki} (yoksa homes.ekstra_doviz) dovizinde
+        // girilir; bos ise villanin dovizi (site api Price.php ve eski panel ile ayni). Kolon yoksa eski davranis:
+        // villanin dovizi ($buySql). Ucret dovizi -> hedef doviz: ayni doviz 1, villanin dovizi ise $buySql,
+        // degilse Finance son kur (yoksa ters kur), o da yoksa $buySql.
+        $extraCurrencyColumn = $this->hasColumn($pdo, 'dbo.homes', 'ekstra_doviz' . $uzanti)
+            ? 'ekstra_doviz' . $uzanti
+            : ($uzanti !== '' && $this->hasColumn($pdo, 'dbo.homes', 'ekstra_doviz') ? 'ekstra_doviz' : null);
+        if ($extraCurrencyColumn !== null) {
+            $extraBuySql = "(CASE
+        WHEN ExC.CurrencyId IS NOT NULL AND ExC.CurrencyId = ToC.CurrencyId THEN 1
+        WHEN ExC.CurrencyId IS NULL OR ExC.CurrencyId = FromC.CurrencyId THEN {$buySql}
+        ELSE COALESCE(NULLIF(RDx.Buy, 0), 1 / NULLIF(RDxr.Buy, 0), {$buySql})
+    END)";
+            $extraCurrencyJoin = "
+LEFT JOIN Finance.Currency ExC ON ExC.CurrencyName = ISNULL(NULLIF(LTRIM(RTRIM(CONVERT(nvarchar(50), h.[{$extraCurrencyColumn}]))), N''), h.doviz{$uzanti})
+LEFT JOIN Finance.RateDetail RDx ON RDx.ToCurrencyId = ToC.CurrencyId
+    AND RDx.FromCurrencyId = ExC.CurrencyId
+    AND RDx.RateId = FR.RateId
+LEFT JOIN Finance.RateDetail RDxr ON RDxr.ToCurrencyId = ExC.CurrencyId
+    AND RDxr.FromCurrencyId = ToC.CurrencyId
+    AND RDxr.RateId = FR.RateId";
+        } else {
+            $extraBuySql = $buySql;
+            $extraCurrencyJoin = '';
+        }
 
         $sql = "
 SELECT
@@ -617,14 +648,14 @@ SELECT
           AND islem = 'emlak'
           AND '{$start}' BETWEEN {$anyTarih1} AND {$anyTarih2}
         ORDER BY id DESC
-    ), 0) * {$buySql} AS temizlikFiyat,
+    ), 0) * {$extraBuySql} AS temizlikFiyat,
     CASE WHEN h.kur{$uzanti} > 0 THEN h.kur{$uzanti} ELSE 0 END AS kur,
     h.depozito{$depozitoSuffix} AS depozito,
     dbo.FnRandomSplit(h.resim{$uzanti}, ',') AS resim,
     " . $this->homeTitleSql('h', "h.baslik{$uzanti}") . " AS baslik,
-    -- Temizlik ucreti ve hasar depozitosu villanin dovizinde girilir (fiyat gibi); hedef dovize cevrilir.
-    ISNULL(TRY_CONVERT(decimal(18, 2), NULLIF(CONVERT(varchar(64), h.hasar{$uzanti}), '')), 0) * {$buySql} AS hasar,
-    h.kazancorani{$uzanti} AS kazancorani,
+    -- Temizlik ucreti ve hasar depozitosu ekstra_doviz'de (bos/yoksa villanin dovizinde) girilir; hedef dovize cevrilir.
+    ISNULL(TRY_CONVERT(decimal(18, 2), NULLIF(CONVERT(varchar(64), h.hasar{$uzanti}), '')), 0) * {$extraBuySql} AS hasar,
+    h.kazancorani{$kazancSuffix} AS kazancorani,
     ISNULL(ToC.CurrencyName, h.doviz{$uzanti}) AS CurrencyName,
     ISNULL(ToC.CurrencyCode, h.doviz{$uzanti}) AS CurrencyCode,
     h.id,
@@ -645,7 +676,7 @@ LEFT JOIN Finance.RateDetail RD ON RD.ToCurrencyId = ToC.CurrencyId
     AND RD.RateId = FR.RateId
 LEFT JOIN Finance.RateDetail RD2 ON RD2.ToCurrencyId = ToC.CurrencyId
     AND RD2.FromCurrencyId = BaseCurrency.CurrencyId
-    AND RD2.RateId = FR.RateId
+    AND RD2.RateId = FR.RateId{$extraCurrencyJoin}
 WHERE h.id = {$entityId}";
 
         $stmt = $pdo->prepare($sql);

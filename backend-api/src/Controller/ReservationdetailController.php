@@ -8,6 +8,7 @@ use App\Core\HttpException;
 use PDO;
 use App\Support\HomesCode;
 use App\Support\ReservationDiscountModel;
+use App\Support\ReservationPoolColumns;
 use App\Support\Uploads;
 
 /*
@@ -195,6 +196,8 @@ final class ReservationdetailController extends Controller
         $detailSections['ipEngel'] = $this->ipBlockInfo($reservationIp, $blockListExists, $blockInfo);
         // Oluşturulma: tarih (kayitlar.islem_tarihi) ve oluşturan (Natsisa'dan açıldıysa log'daki kullanıcı).
         $detailSections['olusturma'] = $this->creationInfo($pdo, $id);
+        // Rezervasyonu getiren reklam (UTM / gclid); tablo ya da kayıt yoksa null.
+        $detailSections['olusturma']['reklam'] = \App\Support\ReservationAttribution::forReservation($pdo, $id);
 
         $this->response->success([
             'detay' => $detailSections,
@@ -503,6 +506,7 @@ final class ReservationdetailController extends Controller
         $column = function (string $name) use ($reservation): bool {
             return $name !== '' && array_key_exists($name, $reservation);
         };
+        $cfg = ReservationPoolColumns::resolve($cfg, $local, $this->rowHas($reservation));
         $enabled = function (array $item, bool $detected): bool {
             $flag = $item['enabled'] ?? 'auto';
             if ($flag === 'auto' || $flag === null) {
@@ -905,6 +909,13 @@ final class ReservationdetailController extends Controller
             // Sitenin tüm banka hesapları, her biri panelin mail kutusu (HTML) ile. Hangilerinin maile gireceği
             // Natsisa bildirim ayarında seçilir (seçim yoksa hepsi).
             'bankaHesaplari' => $this->mailBankAccounts($pdo, $english, $site['cdn'], $mailSettings, $siteId),
+            // Villaya özel havale hesapları (ilan > Ödeme Ayarları; Hemen Kirala -> villanın Normal ayarı). Doluysa Natsisa
+            // bildirim ayarındaki seçim yerine bunlar kullanılır; boş = villada seçim yok.
+            'villaBankaIds' => \App\Support\HomePaymentSettings::overrides(
+                $pdo,
+                $homeId,
+                (int) (array_change_key_case($reservation, CASE_LOWER)['bookabledirectly'] ?? 0) === 1
+            )['bankAccountIds'] ?? [],
             // Panelde rezervasyona seçilmiş banka hesabı (kayitlar.banka; 0 = seçilmemiş).
             'seciliBankaId' => (int) ($reservation['banka'] ?? 0),
         ];
@@ -1008,7 +1019,11 @@ final class ReservationdetailController extends Controller
         // değilse yazılır. Etiket ve biçim reservation_mail.heated_pool'dan (format = true: "1.500 TL").
         $pool = $settings['heated_pool'];
         $localExtras = is_array($this->app['reservation_extras'] ?? null) ? $this->app['reservation_extras'] : [];
-        $poolCfg = array_replace_recursive(self::EXTRAS_DEFAULTS, $localExtras)['pool'] ?? [];
+        $poolCfg = ReservationPoolColumns::resolve(
+            array_replace_recursive(self::EXTRAS_DEFAULTS, $localExtras),
+            $localExtras,
+            $this->rowHas($reservation)
+        )['pool'] ?? [];
         $row = array_change_key_case($reservation, CASE_LOWER);
         $amountColumn = strtolower(trim((string) ($poolCfg['amount_column'] ?? '')));
         $flagColumn = strtolower(trim((string) ($poolCfg['flag_column'] ?? '')));
@@ -1155,6 +1170,21 @@ final class ReservationdetailController extends Controller
     }
 
     /**
+     * kayitlar satırında (SELECT *) kolon var mı; büyük/küçük harf duyarsız.
+     *
+     * @param array<string,mixed> $reservation
+     * @return callable(string):bool
+     */
+    private function rowHas(array $reservation): callable
+    {
+        $keys = array_change_key_case($reservation, CASE_LOWER);
+
+        return function (string $name) use ($keys): bool {
+            return $name !== '' && array_key_exists(strtolower($name), $keys);
+        };
+    }
+
+    /**
      * Panel mail_sablon_html ödeme satırları: ön ödeme, villaya girişte ödenecek (ön ödemeli), temizlik, ısıtmalı havuz,
      * elektrik, ekstra ödemeler ve (ekstra varsa) girişte ödenecek toplam. Değerler panelde olduğu gibi ham yazılır.
      *
@@ -1187,10 +1217,27 @@ final class ReservationdetailController extends Controller
             $html .= $this->mailRow($labels['temizlik'], $cleaning);
         }
 
-        $heated = $reservation['isitmaliHavuzBool'] ?? null;
-        if ($heated === true || $heated === 1 || $heated === '1') {
-            $extra += $this->mailNumber($reservation['isitmaliHavuz'] ?? '');
-            $html .= $this->mailRow($labels['isitma'], $value($reservation['isitmaliHavuz'] ?? ''));
+        // Isıtmalı havuz: kolonlar reservation_extras.pool'dan (varsayılan isitmaliHavuzBool + isitmaliHavuz;
+        // garantivillam / kiralikvillakalkanda: seçim kolonu yok, kayitlar.isitma tutarı 0'dan büyükse seçilmiş).
+        $poolExtras = is_array($this->app['reservation_extras'] ?? null) ? $this->app['reservation_extras'] : [];
+        $poolCfg = ReservationPoolColumns::resolve(
+            array_replace_recursive(self::EXTRAS_DEFAULTS, $poolExtras),
+            $poolExtras,
+            $this->rowHas($reservation)
+        )['pool'] ?? [];
+        $poolRow = array_change_key_case($reservation, CASE_LOWER);
+        $poolAmountKey = strtolower(trim((string) ($poolCfg['amount_column'] ?? '')));
+        $poolFlagKey = strtolower(trim((string) ($poolCfg['flag_column'] ?? '')));
+        $poolValue = ($poolCfg['enabled'] ?? 'auto') !== false && $poolAmountKey !== '' ? $value($poolRow[$poolAmountKey] ?? '') : '';
+        if ($poolFlagKey !== '' && array_key_exists($poolFlagKey, $poolRow)) {
+            $heated = $poolRow[$poolFlagKey];
+            $heatedSelected = $heated === true || $heated === 1 || $heated === '1';
+        } else {
+            $heatedSelected = $poolValue !== '' && $poolValue !== '0' && $this->mailNumber($poolValue) > 0;
+        }
+        if ($heatedSelected) {
+            $extra += $this->mailNumber($poolValue);
+            $html .= $this->mailRow($labels['isitma'], $poolValue);
         }
 
         try {

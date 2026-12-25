@@ -205,7 +205,7 @@ final class HomesIcalController extends Controller
     }
 
     /**
-     * Sitedeki iCal ice aktarma betigini calistirir (eski panel: "Ice Aktar" > genel("domain")/ical/icalsync.php?id=).
+     * Paneldeki iCal ice aktarma betigini calistirir: {URL sabiti, /api olmadan}/ical/icalsync.php?id= (eski panel: "Ice Aktar").
      *
      * @Post("sync")
      * @body id int required Emlak kimligi
@@ -249,7 +249,7 @@ final class HomesIcalController extends Controller
         $text = function_exists('mb_substr') ? mb_substr($text, 0, 500) : substr($text, 0, 500);
         if ($status >= 400) {
             throw new HttpException(
-                'iCal içe aktarma başarısız (HTTP ' . $status . ')' . ($text !== '' ? ': ' . $text : ''),
+                'iCal içe aktarma başarısız (HTTP ' . $status . '): ' . $url,
                 'ICAL_SYNC_FAILED',
                 502
             );
@@ -627,9 +627,21 @@ final class HomesIcalController extends Controller
         return str_replace('web.', 'www.', $domain);
     }
 
-    /** Ice aktarma adresi: eski panel genel("domain"); kolon bos / yoksa siteDomain(). */
+    /**
+     * Ice aktarma adresi: panelin adresi (config URL sabiti, or. https://web.ovillam.com/api) sonundaki /api atilarak.
+     * URL tanimli degilse eski davranis: genel.domain, o da yoksa Domain sabiti.
+     */
     private function syncDomain(PDO $pdo): string
     {
+        $url = defined('URL') ? trim((string) constant('URL')) : '';
+        if ($url !== '') {
+            if (preg_match('#^https?://#i', $url) !== 1) {
+                $url = 'https://' . $url;
+            }
+            $url = rtrim($url, '/');
+
+            return preg_replace('#/api$#i', '', $url) ?? $url;
+        }
         try {
             if ($this->columnExists($pdo, 'genel', 'domain')) {
                 $domain = rtrim(trim((string) $pdo->query('SELECT TOP 1 domain FROM genel')->fetchColumn()), '/');
@@ -642,7 +654,7 @@ final class HomesIcalController extends Controller
         }
         $site = $this->siteDomain();
         if ($site === '') {
-            throw new HttpException('Site adresi bulunamadı (genel.domain / Domain).', 'CONFIG', 500);
+            throw new HttpException('Site adresi bulunamadı (URL / genel.domain / Domain).', 'CONFIG', 500);
         }
 
         return $site;

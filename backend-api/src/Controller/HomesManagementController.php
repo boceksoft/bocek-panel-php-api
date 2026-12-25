@@ -43,14 +43,24 @@ final class HomesManagementController extends Controller
         $pdo = $this->db->pdo();
         $siteId = $this->siteId();
         $currentSite = $this->siteInfo($pdo, $siteId);
-        $activeColumn = 'h.' . $this->siteColumn('aktif', $siteId);
-        $showcaseColumn = 'h.' . $this->siteColumn('vitrin', $siteId);
-        $favoriteColumn = 'h.' . $this->siteColumn('favori', $siteId);
-        $opportunityColumn = 'h.' . $this->siteColumn('firsat', $siteId);
-        $titleColumn = 'h.' . $this->siteColumn('baslik', $siteId);
-        $imageColumn = 'h.' . $this->siteColumn('resim', $siteId);
-        $depositColumn = 'h.' . $this->siteColumn('depozito', $siteId);
-        $regionTitleColumn = 'd.' . $this->siteColumn('baslik', $siteId);
+        $activeColumn = 'h.' . $this->activeColumn($pdo, $siteId);
+        $showcaseColumn = 'h.' . $this->existingSiteColumn($pdo, 'vitrin', $siteId);
+        $favoriteColumn = 'h.' . $this->existingSiteColumn($pdo, 'favori', $siteId);
+        $opportunityColumn = 'h.' . $this->existingSiteColumn($pdo, 'firsat', $siteId);
+        // Diger sitede adi girilmemis villa / bolge bos gorunmesin: ana sitedeki adi gosterilir.
+        $siteTitleColumn = $this->existingSiteColumn($pdo, 'baslik', $siteId);
+        $titleColumn = $siteTitleColumn === 'baslik' ? 'h.baslik' : "ISNULL(NULLIF(LTRIM(RTRIM(CONVERT(nvarchar(500), h.{$siteTitleColumn}))), N''), h.baslik)";
+        // Resim butun sitelerde ortaktir (siteler homes.resim okur).
+        $imageColumn = 'h.resim';
+        $depositColumn = 'h.' . $this->existingSiteColumn($pdo, 'depozito', $siteId);
+        $earningColumn = 'h.' . $this->existingSiteColumn($pdo, 'kazancorani', $siteId);
+        $regionTitleColumn = 'd.baslik';
+        $siteRegionColumn = $this->siteColumn('baslik', $siteId);
+        if ($siteRegionColumn !== 'baslik' && \App\Support\SchemaColumns::exists($pdo, 'dbo.destinations', $siteRegionColumn)) {
+            $regionTitleColumn = "ISNULL(NULLIF(LTRIM(RTRIM(CONVERT(nvarchar(500), d.{$siteRegionColumn}))), N''), d.baslik)";
+        }
+        // Sezon ve son dakika kayitlarinin sitesi: fiyatlar siteler arasinda ortaksa (config) hep 1.
+        $priceSiteId = !empty($this->app['calculate_prices_same_across_sites']) ? 1 : $siteId;
         // WhatsApp grup adi: sitenin config'indeki WhatsappColumnName; tanimli degilse whatsapp_grup, yoksa rez_takip_yeri_adi.
         $whatsappColumn = "N''";
         foreach ($this->whatsappColumnCandidates() as $candidate) {
@@ -71,20 +81,14 @@ final class HomesManagementController extends Controller
         $params = [];
         $hasTypeFilter = false;
 
-        if ($siteId > 1) {
-            $where[] = "EXISTS (
-                SELECT 1
-                FROM tip siteTip
-                WHERE siteTip.cat = {$siteId}
-                  AND ISNULL(siteTip.aktif, 0) = 1
-                  AND (h.emlak_tipi = siteTip.id OR ',' + REPLACE(h.kategori, ' ', '') + ',' LIKE '%,' + CONVERT(varchar(32), siteTip.id) + ',%')
-            )";
-        }
-
         $search = $this->p('keyword') !== '' ? $this->p('keyword') : $this->p('kelime');
         $title = $this->p('title') !== '' ? $this->p('title') : $this->p('baslik');
         $extraNameColumns = [];
         if ($title !== '' || $search !== '') {
+            // Diger site listelenirken villa ana sitedeki adiyla da bulunur.
+            if ($siteTitleColumn !== 'baslik') {
+                $extraNameColumns[] = "ISNULL(CONVERT(nvarchar(500), h.baslik), N'')";
+            }
             foreach (['orj_ad', 'villaadi'] as $extraNameColumn) {
                 // Config homes_orj_ad_reference_link aciksa orj_ad referans linkidir, orda aranmaz.
                 if ($extraNameColumn === 'orj_ad' && !$this->searchOrjAdEnabled()) {
@@ -163,11 +167,11 @@ final class HomesManagementController extends Controller
             if ($active === '2') {
                 $where[] = "{$activeColumn} = 1 AND calendar.exists_value = 1";
             } elseif ($active === '3') {
-                $where[] = "{$activeColumn} = 0 AND calendar.exists_value = 1";
+                $where[] = "ISNULL({$activeColumn}, 0) = 0 AND calendar.exists_value = 1";
             } elseif ($active === '4') {
                 $where[] = "{$activeColumn} = 1 AND calendar.exists_value = 0";
             } elseif ($active === '5') {
-                $where[] = "{$activeColumn} = 0 AND calendar.exists_value = 0";
+                $where[] = "ISNULL({$activeColumn}, 0) = 0 AND calendar.exists_value = 0";
             }
         }
 
@@ -276,9 +280,9 @@ final class HomesManagementController extends Controller
             $orderSql = preg_replace('/^ORDER BY /', 'ORDER BY CASE WHEN h.id = :keywordExactOrder THEN 0 ELSE 1 END, ', $orderSql, 1);
             $params[':keywordExactOrder'] = (int) trim($search);
         }
-        // Diger sitelerin villa adlari: sites tablosundaki her site (1 haric) icin baslik kolonu (baslik_s2 / config soneki)
+        // Diger sitelerin villa adlari: sites tablosundaki her site (listelenen site haric) icin baslik kolonu (baslik_s2 / config soneki)
         // homes'ta varsa doner (site_titles). Kolonu olmayan site listelenmez; frontend her site icin bir kolon acar.
-        $extraTitleSites = $this->extraTitleSites($pdo);
+        $extraTitleSites = $this->extraTitleSites($pdo, $siteId, $siteTitleColumn);
         $extraTitleSql = '';
         foreach ($extraTitleSites as $extraSite) {
             $extraTitleSql .= "    ISNULL(CONVERT(nvarchar(500), h.[{$extraSite['column']}]), N'') AS site_title_{$extraSite['id']}, ";
@@ -315,7 +319,7 @@ SELECT
     h.yatak_odasi AS bedroom_count,
     h.kisi AS capacity,
     h.banyo AS bathroom_count,
-    h.kazancorani AS earning_rate,
+    {$earningColumn} AS earning_rate,
     {$depositColumn} AS deposit_percentage,
     ISNULL(own.owner_name, '') AS owner_name,
     ISNULL(own.owner_phone, '') AS owner_phone,
@@ -367,7 +371,7 @@ OUTER APPLY (
     SELECT CASE WHEN EXISTS (
         SELECT 1 FROM sonDakika sd
         WHERE sd.islem_id = h.id
-          AND sd.site = {$siteId}
+          AND sd.site = {$priceSiteId}
           AND COALESCE(TRY_CONVERT(date, sd.tarih2, 103), TRY_CONVERT(date, sd.tarih2, 23)) >= CONVERT(date, GETDATE(), 103)
     ) THEN 1 ELSE 0 END AS exists_value
 ) AS lastMinute
@@ -376,7 +380,7 @@ OUTER APPLY (
         SELECT 1 FROM sezonlar sz
         WHERE sz.islem = 'emlak'
           AND sz.islem_id = h.id
-          AND sz.site = {$siteId}
+          AND sz.site = {$priceSiteId}
           AND COALESCE(TRY_CONVERT(date, sz.tarih1, 103), TRY_CONVERT(date, sz.tarih1, 23)) <= CONVERT(date, :yearEnd, 23)
           AND COALESCE(TRY_CONVERT(date, sz.tarih2, 103), TRY_CONVERT(date, sz.tarih2, 23)) >= CONVERT(date, :yearStart, 23)
     )" : '0 = 1') . " THEN 1 ELSE 0 END AS exists_value
@@ -455,6 +459,12 @@ WHERE {$whereSql}
                 $flagKeys[$flagName] = strtolower($this->siteColumn($flagColumn, $siteId));
             }
         }
+        // Her site icin ayri aktif/pasif dugmesi: ayni kolonu kullanan siteler tek grupta (site_actives).
+        $activeGroups = $this->activeSiteGroups($pdo);
+        $activesById = [];
+        // Site bazinda isaretler (vitrin / vitrin_s2 ...): config'te acik ve kolonu homes'ta olanlar (site_flags).
+        $siteFlagColumns = $this->siteFlagColumns($pdo, $activeGroups);
+        $siteFlagsById = [];
         $flagsById = [];
         $onlyUsIds = array_values(array_filter(array_map(function (array $r): int {
             return (int) ($r['id'] ?? 0);
@@ -465,6 +475,23 @@ WHERE {$whereSql}
                 $homeRow = array_change_key_case($homeRow, CASE_LOWER);
                 if (array_key_exists('sadece_bizde', $homeRow)) {
                     $onlyUsById[(int) $homeRow['id']] = $homeRow['sadece_bizde'];
+                }
+                foreach ($activeGroups as $activeGroup) {
+                    $activesById[(int) $homeRow['id']][] = [
+                        'column' => $activeGroup['column'],
+                        'active' => (int) ($homeRow[strtolower($activeGroup['column'])] ?? 0) === 1,
+                        'url' => (string) ($homeRow[strtolower($activeGroup['url_column'])] ?? ''),
+                        'sites' => $activeGroup['sites'],
+                    ];
+                }
+                foreach ($siteFlagColumns as $flagSiteId => $flagColumns) {
+                    $siteFlagsById[(int) $homeRow['id']][] = [
+                        'id' => $flagSiteId,
+                        'columns' => (object) $flagColumns,
+                        'flags' => (object) array_map(function (string $column) use ($homeRow): bool {
+                            return (int) ($homeRow[strtolower($column)] ?? 0) === 1;
+                        }, $flagColumns),
+                    ];
                 }
                 foreach ($flagKeys as $flagName => $flagKey) {
                     if (array_key_exists($flagKey, $homeRow)) {
@@ -517,6 +544,11 @@ WHERE {$whereSql}
                 'caretaker_phone' => (string) $row['caretaker_phone'],
                 'whatsapp_group' => (string) $row['whatsapp_group'],
                 'active' => (bool) $row['active'],
+                // Site bazinda durum [{column, active, url, sites: [{id, name, short}]}]: kolonu ayri olan her site bir oge,
+                // ayni aktif kolonunu paylasan siteler tek ogede.
+                'site_actives' => $activesById[(int) $row['id']] ?? [],
+                // Site bazinda isaretler [{id, columns: {showcase: 'vitrin_s2'}, flags: {showcase: true}}]
+                'site_flags' => $siteFlagsById[(int) $row['id']] ?? [],
                 'showcase' => (bool) $row['showcase'],
                 'favorite' => (bool) $row['favorite'],
                 'opportunity' => (bool) $row['opportunity'],
@@ -703,7 +735,7 @@ WHERE {$whereSql}
     }
 
     /**
-     * Villayi aktif/pasif yapar: listedeki ile ayni site kolonu (aktif, aktif_s2...) guncellenir.
+     * Villayi aktif/pasif yapar: listedeki ile ayni site kolonu (aktif, aktif_s2...) guncellenir (bkz. activeColumn).
      *   POST /backend-api/homes-management/active  { "id": 123, "active": 1, "site": 2 }
      *
      * @Post("active")
@@ -725,9 +757,11 @@ WHERE {$whereSql}
         if ($siteId <= 0) {
             $siteId = $this->siteId();
         }
-        $column = $this->siteColumn('aktif', $siteId);
-
         $pdo = $this->db->pdo();
+        $column = $this->activeColumn($pdo, $siteId);
+        // Kolonu paylasan siteler: durum hepsinde birden degisir, yonlendirme de hepsine yazilir.
+        $sharedSiteIds = $this->activeColumnSiteIds($pdo, $column, $siteId);
+        $otherSiteIds = array_values(array_diff($sharedSiteIds, [$siteId]));
 
         // Varlik kontrolu ayri yapilir: homes'ta trigger varsa UPDATE'in rowCount() degeri guvenilmez.
         $exists = $pdo->prepare('SELECT COUNT(1) FROM dbo.homes WHERE id = :id');
@@ -772,16 +806,31 @@ WHERE {$whereSql}
                 error_log('HomesGoneRedirect: ' . $e->getMessage());
                 $redirect = ['error' => $e->getMessage()];
             }
+            // Secilen yonlendirme istekteki sitenin linkleri icindir; kolonu paylasan diger sitelerde villanin
+            // kendi URL'si 410 Gone olur (config homes_gone_redirect aciksa).
+            if ($otherSiteIds !== []) {
+                $otherRedirect = $this->goneRedirect(function () use ($pdo, $id, $otherSiteIds) {
+                    return \App\Support\HomesGoneRedirect::markGone(
+                        $pdo,
+                        \App\Support\HomesGoneRedirect::collect($pdo, [$id], $otherSiteIds)
+                    );
+                });
+                if (is_int($redirect) && is_int($otherRedirect)) {
+                    $redirect += $otherRedirect;
+                } elseif (is_array($otherRedirect)) {
+                    $redirect = $otherRedirect;
+                }
+            }
         } else {
-            $redirect = $this->goneRedirect(function () use ($pdo, $id, $siteId, $current) {
-                $collected = \App\Support\HomesGoneRedirect::collect($pdo, [$id], [$siteId]);
+            $redirect = $this->goneRedirect(function () use ($pdo, $id, $sharedSiteIds, $current) {
+                $collected = \App\Support\HomesGoneRedirect::collect($pdo, [$id], $sharedSiteIds);
                 return $current === 1
                     ? \App\Support\HomesGoneRedirect::clearGone($pdo, $collected)
                     : \App\Support\HomesGoneRedirect::markGone($pdo, $collected);
             });
         }
 
-        $this->response->success(['id' => $id, 'active' => $current === 1, 'column' => $column, 'redirect' => $redirect]);
+        $this->response->success(['id' => $id, 'active' => $current === 1, 'column' => $column, 'sites' => $sharedSiteIds, 'redirect' => $redirect]);
     }
 
     /**
@@ -869,7 +918,12 @@ WHERE {$whereSql}
             ? (string) ($queries[$siteId] ?? ($queries[(string) $siteId] ?? ''))
             : '';
         if (trim($query) === '') {
-            return $fallback;
+            // Config'te sorgusu olmayan site (3, 4 ...): sitenin kendi genel tablosundaki adres.
+            $suffix = $this->siteSuffix($siteId);
+            if ($suffix === '') {
+                return $fallback;
+            }
+            $query = 'SELECT TOP 1 domain FROM genel' . $suffix;
         }
 
         try {
@@ -936,6 +990,14 @@ WHERE {$whereSql}
         return $baseColumn . $this->fieldSuffix($baseColumn, $siteId);
     }
 
+    // Sitenin homes kolonu; sonekli kolon homes'ta yoksa ana kolon.
+    private function existingSiteColumn(PDO $pdo, string $baseColumn, int $siteId): string
+    {
+        $column = $this->siteColumn($baseColumn, $siteId);
+
+        return $column === $baseColumn || $this->homesColumnExists($pdo, $column) ? $column : $baseColumn;
+    }
+
     private function fieldSuffix(string $baseColumn, int $siteId): string
     {
         $fieldSuffixes = $this->app['site_field_suffixes'] ?? [];
@@ -949,6 +1011,101 @@ WHERE {$whereSql}
         return $this->siteSuffix($siteId);
     }
 
+    /**
+     * Sitenin aktiflik kolonu: aktif + site soneki (aktif_s2 ...). Ikinci sitesi de ana aktif kolonunu okuyan firmada
+     * config site_field_suffixes [2 => ['aktif' => '']] ile ortak yapilir; sonekli kolon homes'ta yoksa da ortaktir.
+     */
+    private function activeColumn(PDO $pdo, int $siteId): string
+    {
+        $column = $this->siteColumn('aktif', $siteId);
+
+        return $column === 'aktif' || $this->homesColumnExists($pdo, $column) ? $column : 'aktif';
+    }
+
+    /**
+     * sites tablosundaki siteler, aktiflik kolonuna gore gruplu (ayni kolonu kullanan siteler tek grup).
+     * url_column: gruptaki ilk sitenin villa URL kolonu (pasife alirken yonlendirme penceresindeki eski link).
+     *
+     * @return array<int,array{column:string,url_column:string,sites:array<int,array{id:int,name:string,short:string}>}>
+     */
+    private function activeSiteGroups(PDO $pdo): array
+    {
+        try {
+            $rows = $pdo->query('SELECT id, site, kisa FROM sites ORDER BY id ASC')->fetchAll(PDO::FETCH_ASSOC);
+        } catch (\PDOException $e) {
+            return [];
+        }
+
+        $groups = [];
+        foreach ($rows as $row) {
+            $id = (int) ($row['id'] ?? 0);
+            if ($id <= 0) {
+                continue;
+            }
+            $column = $this->activeColumn($pdo, $id);
+            $key = strtolower($column);
+            if (!isset($groups[$key])) {
+                $urlColumn = $this->siteColumn('url', $id);
+                $groups[$key] = [
+                    'column' => $column,
+                    'url_column' => $this->homesColumnExists($pdo, $urlColumn) ? $urlColumn : 'url',
+                    'sites' => [],
+                ];
+            }
+            $name = $this->siteDisplayName((string) ($row['site'] ?? ''));
+            $groups[$key]['sites'][] = [
+                'id' => $id,
+                'name' => $name !== '' ? $name : 'Site ' . $id,
+                'short' => trim((string) ($row['kisa'] ?? '')),
+            ];
+        }
+
+        return array_values($groups);
+    }
+
+    /**
+     * Her sitenin isaret kolonlari: config'te acik ve homes'ta kolonu olan isaretler [site id => [isaret => kolon]].
+     *
+     * @param array<int,array{column:string,url_column:string,sites:array<int,array{id:int,name:string,short:string}>}> $groups
+     * @return array<int,array<string,string>>
+     */
+    private function siteFlagColumns(PDO $pdo, array $groups): array
+    {
+        $result = [];
+        foreach ($groups as $group) {
+            foreach ($group['sites'] as $site) {
+                $columns = [];
+                foreach (self::HOME_FLAGS as $flag => $field) {
+                    $column = $this->siteColumn($field, $site['id']);
+                    if ($this->flagEnabled($flag) && $this->homesColumnExists($pdo, $column)) {
+                        $columns[$flag] = $column;
+                    }
+                }
+                $result[$site['id']] = $columns;
+            }
+        }
+        ksort($result);
+
+        return $result;
+    }
+
+    /**
+     * Verilen aktiflik kolonunu kullanan site id'leri; istekteki site her zaman listededir.
+     *
+     * @return int[]
+     */
+    private function activeColumnSiteIds(PDO $pdo, string $column, int $siteId): array
+    {
+        $ids = [$siteId];
+        foreach ($this->activeSiteGroups($pdo) as $group) {
+            if (strcasecmp($group['column'], $column) === 0) {
+                $ids = array_merge($ids, array_column($group['sites'], 'id'));
+            }
+        }
+
+        return array_values(array_unique($ids));
+    }
+
     private function safeSuffix(string $suffix): string
     {
         return $suffix === '' || preg_match('/^_[A-Za-z0-9]+$/', $suffix) === 1 ? $suffix : '';
@@ -958,14 +1115,14 @@ WHERE {$whereSql}
      * @return array{id:int,isim:string}
      */
     /**
-     * Site 1 disindaki siteler ve homes'taki baslik kolonlari; kolonu olmayan site atlanir.
+     * Listelenen site disindaki siteler ve homes'taki baslik kolonlari; kolonu olmayan ya da listelenenle ayni olan site atlanir.
      *
      * @return array<int,array{id:int,name:string,short:string,column:string}>
      */
-    private function extraTitleSites(PDO $pdo): array
+    private function extraTitleSites(PDO $pdo, int $siteId, string $siteTitleColumn): array
     {
         try {
-            $rows = $pdo->query('SELECT id, site, kisa FROM sites WHERE id > 1 ORDER BY id ASC')->fetchAll(PDO::FETCH_ASSOC);
+            $rows = $pdo->query('SELECT id, site, kisa FROM sites ORDER BY id ASC')->fetchAll(PDO::FETCH_ASSOC);
         } catch (\PDOException $e) {
             return [];
         }
@@ -973,11 +1130,11 @@ WHERE {$whereSql}
         $result = [];
         foreach ($rows as $row) {
             $id = (int) ($row['id'] ?? 0);
-            if ($id <= 1) {
+            if ($id <= 0 || $id === $siteId) {
                 continue;
             }
             $column = $this->siteColumn('baslik', $id);
-            if ($column === 'baslik' || preg_match('/^[A-Za-z0-9_]+$/', $column) !== 1) {
+            if (strcasecmp($column, $siteTitleColumn) === 0 || ($id > 1 && $column === 'baslik') || preg_match('/^[A-Za-z0-9_]+$/', $column) !== 1) {
                 continue;
             }
             $exists = \App\Support\SchemaColumns::exists($pdo, 'dbo.homes', $column) ? 1 : 0;
@@ -1152,7 +1309,8 @@ WHERE {$whereSql}
 
         $value = $this->p($englishKey) !== '' ? $this->p($englishKey) : $this->p($legacyKey);
         if ($value === '1' || $value === '0') {
-            $where[] = "{$column} = " . (int) $value;
+            // Hic yazilmamis (NULL) deger kapali sayilir.
+            $where[] = "ISNULL({$column}, 0) = " . (int) $value;
         }
     }
 

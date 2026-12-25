@@ -181,7 +181,12 @@ final class ReservationsController extends Controller
         }
 
         if ($musteriAra !== '') {
-            $where[] = '(kayitlar.musteri LIKE :musteriAdi OR CONVERT(nvarchar, kayitlar.id) = :musteriExact OR homes.baslik LIKE :musteriVilla OR kayitlar.ip = :musteriIp)';
+            // Ad soyad kelime kelime: "Nazik Ömer" ya da cift bosluklu kayit da bulunur.
+            [$musteriKelimeSql, $musteriKelimeParams] = $this->musteriWordsLike($musteriAra, 'musteriK');
+            // Telefon: metin numaraya benziyorsa telefon (ve varsa 2. telefon) kolonlarinda da aranir.
+            [$musteriTelSql, $musteriTelParams] = $this->musteriPhoneLike($pdo, $musteriAra);
+            $where[] = '(kayitlar.musteri LIKE :musteriAdi' . $musteriKelimeSql . $musteriTelSql . ' OR CONVERT(nvarchar, kayitlar.id) = :musteriExact OR homes.baslik LIKE :musteriVilla OR kayitlar.ip = :musteriIp)';
+            $params += $musteriKelimeParams + $musteriTelParams;
             $params[':musteriAdi']   = '%' . $musteriAra . '%';
             $params[':musteriExact'] = $musteriAra;
             $params[':musteriVilla'] = '%' . $musteriAra . '%';
@@ -449,8 +454,12 @@ final class ReservationsController extends Controller
         }
 
         $durumSql = $this->normalizedStatusSql('d.durum');
+        [$musteriKelimeSql, $musteriKelimeParams] = $this->musteriWordsLike($term, 'musteriK');
         $where = ['kayitlar.musteri LIKE :musteriAdi', 'homes.baslik LIKE :musteriVilla'];
-        $params = [':musteriAdi' => '%' . $term . '%', ':musteriVilla' => '%' . $term . '%'];
+        $params = [':musteriAdi' => '%' . $term . '%', ':musteriVilla' => '%' . $term . '%'] + $musteriKelimeParams;
+        if ($musteriKelimeSql !== '') {
+            $where[] = ltrim(substr($musteriKelimeSql, 4));
+        }
         if (preg_match('/^\d{1,10}$/', $term) === 1) {
             $where[] = 'kayitlar.id = :rezId';
             $params[':rezId'] = (int) $term;
@@ -953,6 +962,63 @@ INNER JOIN dolu ON dolu.kayitid = kayitlar.id
      *
      * @return string[]
      */
+    /**
+     * Arama metni birden cok kelimeyse " OR (musteri LIKE k1 AND musteri LIKE k2 ...)" parcasini ve parametrelerini dondurur.
+     * Tek kelimede bos doner (mevcut tam metin LIKE yeterli).
+     */
+    private function musteriWordsLike(string $term, string $prefix): array
+    {
+        $words = preg_split('/\s+/u', trim($term), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        $words = array_slice($words, 0, 6);
+        if (count($words) < 2) {
+            return ['', []];
+        }
+        $parts = [];
+        $params = [];
+        foreach ($words as $i => $w) {
+            $name = ':' . $prefix . $i;
+            $parts[] = 'kayitlar.musteri LIKE ' . $name;
+            $params[$name] = '%' . $w . '%';
+        }
+        return [' OR (' . implode(' AND ', $parts) . ')', $params];
+    }
+
+    /**
+     * Arama metni telefon numarasina benziyorsa (yalniz rakam, bosluk, + - ( ) ve en az 7 rakam)
+     * " OR <temiz telefon> LIKE %rakamlar%" parcasini dondurur. Bastaki 0 ve 90 ulke kodu atilir, en fazla son 10 hane
+     * aranir; kolondaki bosluk, +, -, ( ) yok sayilir. Numaraya benzemiyorsa bos doner.
+     */
+    private function musteriPhoneLike(\PDO $pdo, string $term): array
+    {
+        if (preg_match('/^[\d\s+\-().]+$/', $term) !== 1) {
+            return ['', []];
+        }
+        $digits = preg_replace('/\D/', '', $term);
+        if (strlen($digits) > 10) {
+            $digits = substr($digits, -10);
+        } else {
+            $digits = ltrim($digits, '0');
+        }
+        if (strlen($digits) < 3) {
+            return ['', []];
+        }
+        $clean = static function (string $col): string {
+            return "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(ISNULL({$col}, ''), ' ', ''), '+', ''), '-', ''), '(', ''), ')', '')";
+        };
+        $parts = [$clean('kayitlar.telefon') . ' LIKE :musteriTel'];
+        foreach (['phone2', 'telefon2'] as $col) {
+            if ($this->columnExists($pdo, 'dbo', 'kayitlar', $col)) {
+                $parts[] = $clean('kayitlar.' . $col) . ' LIKE :musteriTel2';
+                break;
+            }
+        }
+        $params = [':musteriTel' => '%' . $digits . '%'];
+        if (count($parts) > 1) {
+            $params[':musteriTel2'] = '%' . $digits . '%';
+        }
+        return [' OR ' . implode(' OR ', $parts), $params];
+    }
+
     private function requestValues(string $key): array
     {
         $values = [];
@@ -966,8 +1032,10 @@ INNER JOIN dolu ON dolu.kayitid = kayitlar.id
                     continue;
                 }
                 $pair = explode('=', $part, 2);
-                $name = rawurldecode($pair[0] ?? '');
-                $val  = rawurldecode($pair[1] ?? '');
+                // urldecode: form kodlamasinda bosluk "+" olarak gelir (URLSearchParams). rawurldecode "+"yi
+                // oldugu gibi birakiyordu, "Ömer+Nazik" araniyor ve tam ad hic bulunmuyordu. Gercek "+" zaten %2B gelir.
+                $name = urldecode($pair[0] ?? '');
+                $val  = urldecode($pair[1] ?? '');
                 if ($name === $key || $name === $key . '[]') {
                     $values[] = $val;
                 }

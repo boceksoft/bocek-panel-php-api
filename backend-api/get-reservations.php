@@ -21,8 +21,9 @@ function requestValues(string $key): array {
         foreach (explode('&', $query) as $part) {
             if ($part === '') continue;
             $pair = explode('=', $part, 2);
-            $name = rawurldecode($pair[0] ?? '');
-            $val  = rawurldecode($pair[1] ?? '');
+            // urldecode: bosluk "+" olarak gelir; rawurldecode "+"yi birakip tam ad aramasini bozuyordu.
+            $name = urldecode($pair[0] ?? '');
+            $val  = urldecode($pair[1] ?? '');
             if ($name === $key || $name === $key . '[]') {
                 $values[] = $val;
             }

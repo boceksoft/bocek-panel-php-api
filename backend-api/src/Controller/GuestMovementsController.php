@@ -275,6 +275,7 @@ final class GuestMovementsController extends Controller
         $caretakerPhoneSql = $this->caretakerPhoneSql();
         [$notifyLabelSql, $notifyNameSql, $notifyPhoneSql] = $this->notifyPersonSql($caretakerNameSql, $caretakerPhoneSql);
         [$salesChannelSelectSql, $salesChannelJoinSql] = $this->salesChannelSql();
+        $homeCodeSql = $this->homeCodeSql();
 
         $sql = "  
     
@@ -335,6 +336,14 @@ LTRIM(RTRIM(CONCAT(ISNULL(es.ad, ''), ' ', ISNULL(es.soyad, '')))) AS villa_sahi
 	CONCAT(CONVERT(varchar(10), d.tarih, 104), ' - ', CONVERT(varchar(10), d.tarih2, 104)) AS konaklama_tarih_araligi,
 	
 	CONCAT(h.url, '?rez=', k.id) AS villa_yorum_url,
+
+    CONCAT(h.url, '?rez=', k.id) AS villa_yorum_linki,
+
+    {$homeCodeSql} AS villa_kodu,
+
+    LTRIM(RTRIM(ISNULL(CONVERT(nvarchar(500), " . $this->homeTitleSql('h', 'h.baslik') . "), N''))) AS villa_basligi,
+
+    N'' AS google_yorum_linki,
 
     d.durum AS rezervasyon_durum,
 
@@ -405,7 +414,9 @@ ORDER BY
         $stmt->execute();
 
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $googleReviewUrl = $this->googleReviewUrl($siteId);
         foreach ($rows as &$row) {
+            $row['google_yorum_linki'] = $googleReviewUrl;
             foreach (['dolu_id', 'rezid', 'villa_id', 'rezervasyon_durum', 'satis_kanali_id'] as $field) {
                 if (array_key_exists($field, $row) && $row[$field] !== null && $row[$field] !== '') {
                     $row[$field] = (int) $row[$field];
@@ -416,6 +427,10 @@ ORDER BY
             }
             if (array_key_exists('full_villa_url', $row)) {
                 $row['full_villa_url'] = $this->fullHomeUrl((string) $row['full_villa_url']);
+            }
+            // villa_yorum_url eski haliyle (goreli) kalir; villa_yorum_linki tam adres (WhatsApp butonu / mesaj icin).
+            if (array_key_exists('villa_yorum_linki', $row)) {
+                $row['villa_yorum_linki'] = $this->fullHomeUrl((string) $row['villa_yorum_linki']);
             }
         }
         unset($row);
@@ -448,6 +463,32 @@ ORDER BY
             "k.satis_kanallari_id AS satis_kanali_id,\n\n    ISNULL(NULLIF(LTRIM(RTRIM(CONVERT(nvarchar(255), sk.baslik))), N''), N'Site') AS satis_kanali,\n\n    {$colorSql} AS satis_kanali_renk",
             'LEFT JOIN satis_kanallari sk ON sk.id = k.satis_kanallari_id',
         ];
+    }
+
+    /**
+     * Villa kodu (homes.evkodu). Kolon yoksa veya bossa villa id'si doner.
+     */
+    private function homeCodeSql(): string
+    {
+        if (!$this->columnExists('dbo.homes', 'evkodu')) {
+            return 'CONVERT(nvarchar(50), h.id)';
+        }
+
+        return "ISNULL(NULLIF(LTRIM(RTRIM(CONVERT(nvarchar(255), h.evkodu))), N''), CONVERT(nvarchar(50), h.id))";
+    }
+
+    /**
+     * Sitenin Google yorum linki (config guest_movements_google_review_url). Tek adres (string) ya da
+     * site id'sine gore adres ([1 => '...', 2 => '...']) olabilir. Bossa '' doner.
+     */
+    private function googleReviewUrl(?int $siteId): string
+    {
+        $value = $this->app['guest_movements_google_review_url'] ?? '';
+        if (is_array($value)) {
+            $value = $value[$siteId ?? 1] ?? ($value[1] ?? '');
+        }
+
+        return trim((string) $value);
     }
 
     /**

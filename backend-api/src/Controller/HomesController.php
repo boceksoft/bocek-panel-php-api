@@ -253,10 +253,21 @@ final class HomesController extends Controller
             ? "ISNULL(TRY_CONVERT(decimal(18, 2), NULLIF(CONVERT(varchar(64), h.[{$hasarColumn}]), '')), 0)"
             : null;
 
+        // Temizlik ucreti ve hasar depozitosunun dovizi: site (api Price.php) ve eski panel (villaAra.asp) gibi
+        // homes.ekstra_doviz{site soneki} (yoksa homes.ekstra_doviz); bos ise villanin dovizi. Kolon hic yoksa
+        // eski davranis (villanin dovizi) aynen kalir.
+        $extraCurrencyColumn = ($dbt !== '' && $this->homesHasColumn($pdo, 'ekstra_doviz' . $dbt))
+            ? 'ekstra_doviz' . $dbt
+            : ($this->homesHasColumn($pdo, 'ekstra_doviz') ? 'ekstra_doviz' : null);
+        $extraCurrencySql = $extraCurrencyColumn !== null
+            ? "ISNULL(NULLIF(LOWER(LTRIM(RTRIM(CONVERT(nvarchar(50), h.[{$extraCurrencyColumn}])))), N''), h.doviz)"
+            : null;
+
         $sql = $this->buildSql(compact(
             'dbt', 'doviz', 'takvimSelect', 'hedefKur', 'ksqlx', 'ksql', 'nettarihSql',
             'takvimCross', 'hasDate', 't1', 't2', 'dsql2', 'takvimWhere', 'includeInactive', 'onlyInactive',
-            'gun', 'kisasureli', 'availabilitySelect', 'evkoduSelect', 'finRateId', 'finCurrencyId', 'hasarExpr'
+            'gun', 'kisasureli', 'availabilitySelect', 'evkoduSelect', 'finRateId', 'finCurrencyId', 'hasarExpr',
+            'extraCurrencySql'
         ));
 
         // Dinamik WHERE
@@ -691,6 +702,10 @@ final class HomesController extends Controller
         $currencyRate = 'rate_num.rate';
         $price = '(fiyatlar_num.sqfiyat + ISNULL(cleaning_fee.val, 0))';
         $hasarExpr = $c['hasarExpr'] ?? null;
+        if ($hasarExpr !== null) {
+            // Hasar depozitosu ekstra_doviz'de girilir; once villanin dovizine cevrilir (extra_conv asagida).
+            $hasarExpr = "({$hasarExpr} * extra_conv.factor)";
+        }
 
         $finRateId = (int) ($c['finRateId'] ?? 0);
         $finCurrencyId = (int) ($c['finCurrencyId'] ?? 0);
@@ -724,6 +739,41 @@ CROSS APPLY (
             ? ($kisasureli ? 'DATEDIFF(day, kisasureli.tarih, kisasureli.tarih2)' : (string) $gun)
             : '0';
 
+        // Temizlik / hasar ucretinin dovizinden (ekstra_doviz) villanin dovizine carpan. Fiyat formulu villanin
+        // dovizinde calistigi icin ucret once villanin dovizine cevrilir: ayni doviz 1, TL ucret 1 / villa kuru,
+        // baska doviz (Finance son kur -> eski rate tablosu) / villa kuru. Kur bulunamazsa 1 (eski davranis).
+        $extraCurrencySql = $c['extraCurrencySql'] ?? null;
+        if ($extraCurrencySql === null) {
+            $extraConvSql = "
+CROSS APPLY (
+    SELECT CAST(1 AS decimal(18, 6)) AS factor
+) AS extra_conv";
+        } else {
+            $finExtraSql = $finRateId > 0 && $finCurrencyId > 0 ? "(
+            SELECT TOP 1 NULLIF(TRY_CONVERT(decimal(18, 6), NULLIF(CONVERT(varchar(64), RDx.Buy), '')), 0)
+            FROM Finance.Currency FromCx
+            INNER JOIN Finance.RateDetail RDx ON RDx.FromCurrencyId = FromCx.CurrencyId
+                AND RDx.ToCurrencyId = {$finCurrencyId}
+                AND RDx.RateId = {$finRateId}
+            WHERE FromCx.CurrencyName = extra_cur.cur
+        )" : 'CAST(NULL AS decimal(18, 6))';
+            $extraConvSql = "
+CROSS APPLY (
+    SELECT {$extraCurrencySql} AS cur
+) AS extra_cur
+CROSS APPLY (
+    SELECT CAST(ISNULL(CASE
+        WHEN extra_cur.cur = h.doviz THEN 1
+        WHEN extra_cur.cur = 'tl' THEN 1 / NULLIF(rate_num.rate, 0)
+        ELSE COALESCE(
+            {$finExtraSql},
+            (SELECT TOP 1 NULLIF(TRY_CONVERT(decimal(18, 6), NULLIF(CONVERT(varchar(64), rx.rate), '')), 0)
+             FROM rate rx WHERE rx.CurrencyName = extra_cur.cur)
+        ) / NULLIF(rate_num.rate, 0)
+    END, 1) AS decimal(18, 10)) AS factor
+) AS extra_conv";
+        }
+
         $cleaningCross = $hasDate ? "
 OUTER APPLY (
     SELECT TOP 1
@@ -746,7 +796,7 @@ CROSS APPLY (
         WHEN cleaning.temizlikgece > 0
              AND ({$nightSql} < cleaning.temizlikgece)
              AND cleaning.temizlikFiyat > 0
-        THEN cleaning.temizlikFiyat
+        THEN cleaning.temizlikFiyat * extra_conv.factor
         ELSE 0
     END AS val
 ) AS cleaning_fee" : "
@@ -845,6 +895,7 @@ CROSS APPLY ({$c['dsql2']}) AS fiyatlar
 CROSS APPLY (
     SELECT TRY_CONVERT(decimal(18, 6), NULLIF(CONVERT(varchar(64), fiyatlar.sqfiyat), '')) AS sqfiyat
 ) AS fiyatlar_num
+{$extraConvSql}
 {$cleaningCross}
 INNER JOIN tip t ON t.id = h.emlak_tipi
 INNER JOIN destinations d2 ON d2.id = h.emlak_bolgesi

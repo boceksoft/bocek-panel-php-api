@@ -28,6 +28,11 @@ return [
     // Villa Kiralama > Config ekranindan degistirilir.
     'homes_search_capacity_at_least' => false,
 
+    // Teklif linki suresi: true ise link olustururken sure secilince redirects.expiredMode=1 yazilir,
+    // link secilen sure dolunca calismaz. Sadece sitesi bu kontrolu yapan firmalarda acilmali.
+    // false (varsayilan): eskisi gibi expiredMode=0, linkler suresiz. Villa Kiralama > Config ekranindan degistirilir.
+    'links_expiry_enabled' => false,
+
     // Teklif Al / katalog villa aramasinda varsayilan siralama.
     // false (varsayilan): gelismis siralama (tarih secilince musaitler once, kisi filtresinde kisi grubu,
     // "sadece bizde" + bosluk onceligi, sonra homes.siralama).
@@ -84,12 +89,23 @@ return [
     // Bkz. src/Controller/FaqController.php
     'faq_management' => false,
 
+    // true: Icerik Yonetimi > Resmi Tatiller ekrani acilir (dbo.ResmiTatiller; simdilik sadece Villacınız). Tatiller sitedeki
+    // resmi tatil yil sayfasinda ve tatil planlayicida gosterilir. false (varsayilan): menude yok, uclar FEATURE_DISABLED
+    // doner, tabloya dokunulmaz. Villa Kiralama > Config ekranindan degistirilir. Bkz. src/Controller/PublicHolidaysController.php
+    'public_holidays' => false,
+
     // true: promosyon kodu sadece secilen villalarda gecerli olabilir. Promosyon Kodlari ekraninda "Gecerli villalar"
     // secimi cikar; secim dbo.promotionCodeHomes'a yazilir (kolon setup'i olusturur). Villa secilmeyen kod eskisi gibi tum
     // villalarda gecerlidir. Fiyat hesabi (calculate) kodu secilmeyen villada uygulamaz.
     // false (varsayilan): secim yok, tablo okunmaz; tum kodlar tum villalarda gecerli. Villa Kiralama > Config ekranindan
     // degistirilir. Bkz. src/Support/PromotionCodeHomes.php
     'promotion_code_homes' => false,
+
+    // true: ilan detayinda "Odeme Ayarlari" bolumu cikar; villaya ozel POS / taksit ayari dbo.HomePaymentSettings'e yazilir
+    // (kolon setup'i olusturur). Sadece sitesi bu tabloyu okuyan firmalarda acin (Villacınız, Villavillam).
+    // false (varsayilan): bolum gosterilmez, ayar kaydedilemez; daha once kaydedilmis villa ayarlari silinmez ve gecerli kalir.
+    // Villa Kiralama > Config ekranindan degistirilir. Bkz. src/Controller/HomePaymentSettingsController.php
+    'home_payment_settings' => false,
 
     // Ilan detayinda (yeni ilan / duzenleme) gosterilecek site-ozel ek homes alanlari. Her panelde olmayan alanlar
     // oldugu icin varsayilan bos; Villa Kiralama > Config ekranindan secilir. Katalog: src/Support/HomesExtraFields.php
@@ -243,6 +259,10 @@ return [
     // true ise Guest movements listesinde ev sahibi adi/teli bos geldiginde
     // homes.BakimciAd ve homes.BakimciTel fallback olarak kullanilir.
     'guest_movements_use_caretaker_owner_fallback' => false,
+
+    // Guest movements listesindeki google_yorum_linki kolonu: sitenin Google isletme yorum adresi
+    // (orn. https://g.page/r/XXXX/review). Bos birakilirsa kolon bos gelir. Natsisa Operasyon cikis/yorum sablonlari kullanir.
+    'guest_movements_google_review_url' => '',
 
     // Link olustururken redirect hedefinde kullanilan arama sayfasi sorgusu.
     // Sorgu ilk satirdaki "url" alanindan arama sayfasi yolunu okumalidir.
@@ -514,6 +534,8 @@ return [
 
     // Tekil kolonlar genel suffix'ten farkliysa burada override edilebilir.
     // Ornek: [2 => ['doviz' => '', 'kur' => '_s2']]
+    // [2 => ['aktif' => '']]: 2. site de ana homes.aktif kolonunu kullanir (ilan listesinde tek ortak aktif/pasif dugmesi).
+    // Ayar yoksa aktif_s2 kolonu varsa ayri, yoksa ortak sayilir. Config ekranindan degistirilebilir.
     'site_field_suffixes' => [
         3 => [
             'depozito' => '',
@@ -579,6 +601,7 @@ return [
         'homes_save_incomplete' => 'bool',
         'homes_notify_person' => 'bool',
         'homes_search_capacity_at_least' => 'bool',
+        'links_expiry_enabled' => 'bool',
         'homes_search_simple_order' => 'bool',
         'homes_meta_title_min_length' => 'int',
         'homes_kategori_comma_space' => 'bool',
@@ -602,11 +625,14 @@ return [
         'categories_icon_upload' => 'bool',
         'seo_meta_keywords' => 'bool',
         'faq_management' => 'bool',
+        'public_holidays' => 'bool',
         'promotion_code_homes' => 'bool',
+        'home_payment_settings' => 'bool',
         'homes_discount_type' => 'bool',
         'homes_discount_types' => 'array',
         'guest_movements_home_id_column' => 'bool',
         'guest_movements_use_caretaker_owner_fallback' => 'bool',
+        'guest_movements_google_review_url' => 'string',
         'links_search_page_url' => 'string',
         'site_search_url' => 'array',
         'site_search_params' => 'array',
@@ -619,6 +645,7 @@ return [
         'calculate_reservation_url' => 'array',
         'links_reservation_url' => 'array',
         'site_column_suffixes' => 'array',
+        'site_field_suffixes' => 'array',
         'site_languages' => 'array',
         'calculate_prices_same_across_sites' => 'bool',
         'calculate_heating_price_is_weekly' => 'bool',

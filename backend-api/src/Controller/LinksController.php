@@ -82,6 +82,9 @@ final class LinksController extends Controller
             $date = new \DateTime();
             $date->modify('+' . $sure . ' days');
             $expiredDate = $date->format('Y-m-d H:i:s');
+            // Config links_expiry_enabled açıksa link bu tarihten sonra çalışmaz (site expiredMode=1 ise expiredDate'e bakar).
+            // Kapalıysa eskisi gibi expiredMode=0: tarih kaydedilir ama link süresiz kalır.
+            $expiredMode = !empty($this->app['links_expiry_enabled']) ? 1 : 0;
         }
 
         // 6) Kaydet
@@ -93,10 +96,13 @@ final class LinksController extends Controller
             ':redirectTo'   => $redirectTo,
         ];
 
-        $insertColumns .= ', expiredDate, expiredMode';
-        $insertValues .= ', :expiredDate, :expiredMode';
-        $insertParams[':expiredDate'] = $expiredDate;
-        $insertParams[':expiredMode'] = $expiredMode;
+        // Süre kolonları her sitenin redirects tablosunda olmayabilir; sadece varsa yazılır.
+        if ($this->redirectsHasColumn($pdo, 'expiredDate') && $this->redirectsHasColumn($pdo, 'expiredMode')) {
+            $insertColumns .= ', expiredDate, expiredMode';
+            $insertValues .= ', :expiredDate, :expiredMode';
+            $insertParams[':expiredDate'] = $expiredDate;
+            $insertParams[':expiredMode'] = $expiredMode;
+        }
 
         $stmt = $pdo->prepare(
             'INSERT INTO redirects (' . $insertColumns . ')
@@ -113,6 +119,14 @@ final class LinksController extends Controller
             'originalLink' => $originalLink,
             'teklifId'     => $teklifId,
         ], 201);
+    }
+
+    private function redirectsHasColumn(\PDO $pdo, string $column): bool
+    {
+        $stmt = $pdo->prepare('SELECT CASE WHEN COL_LENGTH(:tbl, :col) IS NULL THEN 0 ELSE 1 END');
+        $stmt->execute([':tbl' => 'dbo.redirects', ':col' => $column]);
+
+        return (int) $stmt->fetchColumn() === 1;
     }
 
     private function randomString(int $length = 4): string

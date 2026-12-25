@@ -6,6 +6,7 @@ namespace App\Controller;
 
 use App\Core\HttpException;
 use App\Support\ReservationDiscountModel;
+use App\Support\ReservationPoolColumns;
 use PDO;
 
 /*
@@ -110,6 +111,7 @@ final class ReservationsCreateController extends Controller
         if (isset($local['extra_payments']['sources'])) {
             $extras['extra_payments']['sources'] = (array) $local['extra_payments']['sources'];
         }
+        $extras = ReservationPoolColumns::resolve($extras, $local, $has);
         $enabled = function ($item, bool $detected): bool {
             $flag = is_array($item) ? ($item['enabled'] ?? 'auto') : 'auto';
             if ($flag === 'auto' || $flag === null) {

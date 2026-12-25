@@ -435,15 +435,12 @@ final class HomesManagementDetailController extends Controller
             if ($id <= 0) {
                 continue;
             }
-            // Pasif ozellik secenek olarak cikmaz; ilanda zaten seciliyse gosterilir (secim kaybolmasin).
-            if ((int) ($row['aktif'] ?? 1) !== 1 && !isset($selectedIds[$id])) {
-                continue;
-            }
-
+            // Pasifler de listelenir (panelde "pasif" etiketiyle); aktif bilgisi ayrica doner.
             $items[] = [
                 'id' => $id,
                 'baslik' => $row['baslik'] ?? '',
                 'selected' => isset($selectedIds[$id]),
+                'aktif' => (int) ($row['aktif'] ?? 1) === 1,
             ];
         }
 
