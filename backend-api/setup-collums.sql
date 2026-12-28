@@ -5002,3 +5002,13 @@ CREATE INDEX [IX_ReservationAttribution_KayitlarId] ON [dbo].[ReservationAttribu
 CREATE INDEX [IX_ReservationAttribution_TeklifId] ON [dbo].[ReservationAttribution] ([TeklifId]);
 END;
 GO
+
+-- Villa "Kalan odeme villanin dovizinde kalsin" (config homes_extra_fields: kalan_dovizde). 1 ise site rezervasyonu
+-- villanin dovizinde kaydeder; on odeme TL cekilir, kalan dovizde sabit kalir.
+IF OBJECT_ID(N'[dbo].[homes]', N'U') IS NOT NULL
+    AND COL_LENGTH(N'[dbo].[homes]', N'kalan_dovizde') IS NULL
+BEGIN
+ALTER TABLE [dbo].[homes] ADD [kalan_dovizde] bit NOT NULL
+    CONSTRAINT [DF_homes_kalan_dovizde] DEFAULT 0;
+END;
+GO

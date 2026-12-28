@@ -66,6 +66,9 @@ final class HomesExtraFields
                 ],
             ],
             'kur' => ['label' => 'Kur', 'type' => 'number', 'group' => 'fiyat', 'hint' => 'Otomatik (güncel) kur ile hesaplanması için 0 giriniz.'],
+            // Villa Kilavuzu: secili villada site rezervasyonu villanin dovizinde kaydeder; on odeme odeme anindaki kurla TL
+            // cekilir, kalan dovizde sabit kalir (VillaKilavuzu-API Product::ReservationCurrency).
+            'kalan_dovizde' => ['label' => 'Kalan ödeme villanın dövizinde kalsın', 'type' => 'bool', 'group' => 'fiyat', 'hint' => 'Müşteri ön ödemeyi TL öder, girişte kalan döviz olarak sabit kalır.'],
             'fiyat_notu' => ['label' => 'Fiyat Notu', 'type' => 'text', 'group' => 'fiyat', 'per_site' => true],
             'takvimNotu' => ['label' => 'Takvim Notu', 'type' => 'text', 'group' => 'fiyat', 'per_site' => true],
             'harita' => ['label' => 'Sitede haritayı kullan', 'type' => 'bool', 'group' => 'konum'],
