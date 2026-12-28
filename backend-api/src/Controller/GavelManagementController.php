@@ -357,8 +357,11 @@ final class GavelManagementController extends Controller
         $pdo = $this->db->pdo();
         $this->assertTable($pdo);
 
-        // Sure tipi ayardaki kolona yazilir (gavel_duration_column)
-        $durationColumn = $this->gavelDurationColumn();
+        // Sure tipi sureyi tutan butun kolonlara yazilir (belgeSuresiTipi ve GavelBelgeSureli ayni kalsin)
+        $durationSet = '';
+        foreach (array_keys($this->gavelDurationValues(null)) as $i => $column) {
+            $durationSet .= "[{$column}] = :sureTipi{$i}, ";
+        }
         $stmt = $pdo->prepare(
             "UPDATE dbo.kanun7464 SET
                 gavelBelgeSahip = :sahip,
@@ -369,7 +372,7 @@ final class GavelManagementController extends Controller
                 gavelIlce = :ilce,
                 gavelAdres = :adres,
                 gavelKonutAdet = :konutAdet,
-                [{$durationColumn}] = :sureTipi,
+                {$durationSet}
                 belgeSahibiUnvani = (CASE WHEN :unvan1 = '' OR NOT ISNULL(belgeSahibiUnvani, '') = '' THEN belgeSahibiUnvani ELSE :unvan2 END)
              WHERE ISNULL(GavelBelgeTipi, 1) = 1 AND REPLACE(gavelBelgeNo, ' ', '') = :belgeNo"
         );
@@ -394,7 +397,12 @@ final class GavelManagementController extends Controller
                     $notFound++;
                 }
 
-                $stmt->execute([
+                $durationParams = [];
+                foreach (array_values($this->gavelDurationValues($values['DocumentType'])) as $i => $durationValue) {
+                    $durationParams[':sureTipi' . $i] = $durationValue;
+                }
+
+                $stmt->execute($durationParams + [
                     ':sahip' => $values['BelgeSahip'],
                     ':il' => $values['Il'],
                     ':konutTip' => $values['BelgeKonutTip'],
@@ -403,7 +411,6 @@ final class GavelManagementController extends Controller
                     ':ilce' => $values['Ilce'],
                     ':adres' => $values['Adres'],
                     ':konutAdet' => $values['KonutAdet'],
-                    ':sureTipi' => $this->gavelDurationDbValue($values['DocumentType']),
                     ':unvan1' => $values['OwnerName'],
                     ':unvan2' => $values['OwnerName'],
                     ':belgeNo' => $belgeNo,

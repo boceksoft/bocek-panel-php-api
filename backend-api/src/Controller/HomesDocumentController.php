@@ -82,6 +82,12 @@ final class HomesDocumentController extends Controller
             $duration = $this->gavelDurationIsZeroBased() ? ($durationRaw === '1' ? '2' : '1') : $durationRaw;
         }
 
+        // Sure tipi seciliyse "Belge Suresi" ondan gelir; kolonlari celisen eski kayitlar da dogru gorunur
+        $sureli = $this->str($row, 'gavelbelgesureli');
+        if ($duration === '1' || $duration === '2') {
+            $sureli = $duration === '2' ? '1' : '0';
+        }
+
         $hasLogTable = $this->tableExists($pdo, self::LOG_TABLE);
 
         return [
@@ -94,7 +100,7 @@ final class HomesDocumentController extends Controller
                 'basvuru_ad_soyad' => $this->str($row, 'gavelbasvuruadsoyad'),
                 'belge_tipi' => $this->str($row, 'gavelbelgetipi') !== '' ? $this->str($row, 'gavelbelgetipi') : '1',
                 'belge_suresi_tipi' => $duration,
-                'belge_sureli' => $this->str($row, 'gavelbelgesureli'),
+                'belge_sureli' => $sureli,
                 'belge_sahibi_unvani' => $this->str($row, 'belgesahibiunvani'),
                 'belge_json' => $this->str($row, 'gavelbelgedata'),
                 // gavel: 0 aktif, 1 pasif (kayit yoksa aktif sayilir)
@@ -125,7 +131,7 @@ final class HomesDocumentController extends Controller
      * @body basvuru_ad_soyad string Basvuru sahibi
      * @body belge_tipi int 1 Konak, 2 Basit Konak
      * @body belge_suresi_tipi int 1 Suresiz, 2 Sureli
-     * @body belge_sureli int 0 Yok, 1 Var (GavelBelgeSureli kolonu varsa)
+     * @body belge_sureli int 0 Yok, 1 Var (GavelBelgeSureli kolonu varsa); belge_suresi_tipi 1/2 ise ondan turetilir, bu deger kullanilmaz
      * @body belge_sahibi_unvani string Belge sahibi unvani
      * @body belge_json string Bakanlik sorgu sonucu (JSON); alanlari gavelBelgeSahip, gavelIl... kolonlarina da yazilir
      * @body kiralama_takvimi bool Belge no Kiralama Takvimi'ne aktarildi mi (istemci gonderir)
@@ -161,20 +167,14 @@ final class HomesDocumentController extends Controller
             $values['GavelBelgeTipi'] = $this->intOrNull($this->request->input('belge_tipi'));
         }
 
-        // Sure tipi: eski panel belgeSuresiTipi (1/2) ve GavelBelgeSureli (0/1) kolonlarini ayri ayri yazar.
-        // Ayardaki sure kolonu (gavel_duration_column) bunlardan biri degilse ona da kendi degeriyle yazilir.
+        // Sure tipi (1 suresiz, 2 sureli) sureyi tutan butun kolonlara yazilir: belgeSuresiTipi, GavelBelgeSureli
+        // ve ayardaki kolon (gavel_duration_column). belge_sureli yalnizca sure tipi secilmemisse kullanilir.
+        $tip = '';
         if ($this->has('belge_suresi_tipi')) {
             $tip = trim((string) $this->request->input('belge_suresi_tipi', ''));
-            $values['belgeSuresiTipi'] = ($tip === '1' || $tip === '2') ? (int) $tip : null;
-            $durationColumn = $this->gavelDurationColumn();
-            if (strcasecmp($durationColumn, 'belgeSuresiTipi') !== 0 && strcasecmp($durationColumn, 'GavelBelgeSureli') !== 0) {
-                $values[$durationColumn] = $this->gavelDurationDbValue($tip);
-            }
-            if (strcasecmp($durationColumn, 'GavelBelgeSureli') === 0 && !$this->has('belge_sureli')) {
-                $values['GavelBelgeSureli'] = $this->gavelDurationDbValue($tip);
-            }
+            $values = array_merge($values, $this->gavelDurationValues($tip));
         }
-        if ($this->has('belge_sureli')) {
+        if ($tip !== '1' && $tip !== '2' && $this->has('belge_sureli')) {
             $values['GavelBelgeSureli'] = $this->intOrNull($this->request->input('belge_sureli'));
         }
 

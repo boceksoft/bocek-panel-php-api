@@ -197,9 +197,9 @@ final class HomesManagementDetailUpdateController extends Controller
             }
         }
 
-        // Sure tipi (1 suresiz, 2 sureli) ayardaki kolona o kolonun degeriyle yazilir (gavel_duration_column)
+        // Sure tipi (1 suresiz, 2 sureli) sureyi tutan butun kolonlara yazilir (belgeSuresiTipi ve GavelBelgeSureli ayni kalsin)
         if (array_key_exists('belgesuresitipi', $payload)) {
-            $values[$this->gavelDurationColumn()] = $this->gavelDurationDbValue($payload['belgesuresitipi']);
+            $values = array_merge($values, $this->gavelDurationValues($payload['belgesuresitipi']));
         }
 
         // Sorgu sonucu ve ondan cikan alanlar (eski panelde gizli inputlarla gonderilenler).
