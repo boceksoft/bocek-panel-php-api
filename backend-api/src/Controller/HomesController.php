@@ -26,7 +26,7 @@ final class HomesController extends Controller
     /**
      * @Get
      * @query site int Site kimliği
-     * @query start string Giriş tarihi (Y-m-d / d.m.Y)
+     * @query start string Giriş tarihi (Y-m-d / d.m.Y). Tarih yoksa fiyat en düşük sezon fiyatıdır; mimicFrontend=1 ise bitmiş sezonlar hariç
      * @query end string Çıkış tarihi
      * @query kisi int Kişi sayısı (ASP kapasite aralığı filtresi)
      * @query tip string Tip kimlik(ler)i (virgüllü ya da tekrarlı)
@@ -184,7 +184,7 @@ final class HomesController extends Controller
 
         // Dinamik SQL parçaları
         [$takvimSelect, $takvimCross, $takvimWhere] = $this->takvimParts($hasDate, $takvimKuraliReq, $gun, $t1, $t2, $mimicFrontend, $kisasureli);
-        $dsql2       = $this->fiyatParcasi($hasDate, $netTarih, $kisasureli, $siteId, $t1, $t2, $sadeceFiyatli);
+        $dsql2       = $this->fiyatParcasi($hasDate, $netTarih, $kisasureli, $siteId, $t1, $t2, $sadeceFiyatli, $mimicFrontend);
         [$ksqlx, $ksql] = $this->kisasureliParts($hasDate, $kisasureli, $geceSql);
         $nettarihSql = $this->nettarihParcasi($hasDate, $netTarih, $minTL, $maxTL, $season, (int) $now->format('Y'), $siteId);
 
@@ -963,16 +963,21 @@ WHERE " . (empty($c['includeInactive']) ? "h.aktif{$c['dbt']} = 1" : (empty($c['
         return [$select, $cross, $where];
     }
 
-    private function fiyatParcasi(bool $hasDate, string $netTarih, bool $kisasureli, int $siteId, string $t1, string $t2, bool $sadeceFiyatli = false): string
+    private function fiyatParcasi(bool $hasDate, string $netTarih, bool $kisasureli, int $siteId, string $t1, string $t2, bool $sadeceFiyatli = false, bool $sadeceGuncelSezon = false): string
     {
         if (!$hasDate) {
+            // Chatbot (mimicFrontend=1): tarih verilmediginde bitmis sezonlarin fiyati kullanilmaz; bugun devam eden
+            // ve gelecekteki sezonlara bakilir. Diger ekranlarda kosul bostur, davranis degismez.
+            $guncel = $sadeceGuncelSezon
+                ? ' AND ' . \App\Support\SqlDate::any('sezonlar.tarih2') . ' >= CAST(GETDATE() AS date)'
+                : '';
             // sadeceFiyatli (katalog): sezon fiyati olmayan villa 0 alir ve "sqfiyat > 0" ile elenir;
             // eski davranista fiyatsiz villa 1 fiyatla listelenir (diger ekranlar degismez).
             if ($sadeceFiyatli) {
                 $num = "TRY_CONVERT(decimal(18, 6), NULLIF(CONVERT(varchar(64), fiyat), ''))";
-                return "SELECT ISNULL((SELECT MIN({$num}) FROM sezonlar WHERE islem_id = h.id AND site = 1 AND islem = 'emlak' AND {$num} > 0), 0) AS sqfiyat";
+                return "SELECT ISNULL((SELECT MIN({$num}) FROM sezonlar WHERE islem_id = h.id AND site = 1 AND islem = 'emlak' AND {$num} > 0{$guncel}), 0) AS sqfiyat";
             }
-            return 'SELECT ISNULL((SELECT TOP 1 fiyat FROM sezonlar WHERE islem_id = h.id AND site = 1 ORDER BY fiyat ASC), 1) AS sqfiyat';
+            return "SELECT ISNULL((SELECT TOP 1 fiyat FROM sezonlar WHERE islem_id = h.id AND site = 1{$guncel} ORDER BY fiyat ASC), 1) AS sqfiyat";
         }
         if ($netTarih === '0') {
             return 'SELECT nettarih.fiyat AS sqfiyat';

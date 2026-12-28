@@ -245,6 +245,43 @@ final class HomesManagementPricesController extends Controller
      */
     private function updateHomeExtraCurrency(PDO $pdo, int $homeId, int $currencyId): void
     {
+        $column = $this->homeExtraCurrencyColumn($pdo);
+        if ($column === '') {
+            return;
+        }
+
+        try {
+            $stmt = $pdo->prepare('SELECT TOP 1 CurrencyName FROM Finance.Currency WHERE CurrencyId = :id');
+            $stmt->execute([':id' => $currencyId]);
+            $name = strtolower(trim((string) ($stmt->fetchColumn() ?: '')));
+        } catch (\Throwable $e) {
+            $name = '';
+        }
+        if ($name === '') {
+            return;
+        }
+
+        $pdo->prepare("UPDATE homes SET [{$column}] = :doviz WHERE id = :id")->execute([':doviz' => $name, ':id' => $homeId]);
+    }
+
+    /** Villanin temizlik / hasar dovizi (TRY, USD, EUR, GBP); kolon yoksa ya da bos ise '' (villanin dovizi gecerli). */
+    private function currentHomeExtraCurrency(PDO $pdo, int $homeId): string
+    {
+        $column = $this->homeExtraCurrencyColumn($pdo);
+        if ($column === '' || $homeId <= 0) {
+            return '';
+        }
+        $stmt = $pdo->prepare("SELECT [{$column}] FROM homes WHERE id = :id");
+        $stmt->execute([':id' => $homeId]);
+        $name = strtolower(trim((string) $stmt->fetchColumn()));
+        $codes = ['tl' => 'TRY', 'dolar' => 'USD', 'euro' => 'EUR', 'pound' => 'GBP'];
+
+        return $codes[$name] ?? strtoupper($name);
+    }
+
+    /** homes.ekstra_doviz{sites.dbtable}, yoksa homes.ekstra_doviz; o da yoksa ''. */
+    private function homeExtraCurrencyColumn(PDO $pdo): string
+    {
         $suffix = '';
         try {
             $stmt = $pdo->prepare('SELECT TOP 1 dbtable FROM sites WHERE id = :id');
@@ -260,22 +297,11 @@ final class HomesManagementPricesController extends Controller
         if (!$this->columnExists($pdo, 'dbo', 'homes', $column)) {
             $column = 'ekstra_doviz';
             if ($suffix === '' || !$this->columnExists($pdo, 'dbo', 'homes', $column)) {
-                return;
+                return '';
             }
         }
 
-        try {
-            $stmt = $pdo->prepare('SELECT TOP 1 CurrencyName FROM Finance.Currency WHERE CurrencyId = :id');
-            $stmt->execute([':id' => $currencyId]);
-            $name = strtolower(trim((string) ($stmt->fetchColumn() ?: '')));
-        } catch (\Throwable $e) {
-            $name = '';
-        }
-        if ($name === '') {
-            return;
-        }
-
-        $pdo->prepare("UPDATE homes SET [{$column}] = :doviz WHERE id = :id")->execute([':doviz' => $name, ':id' => $homeId]);
+        return $column;
     }
 
     /**
@@ -530,6 +556,7 @@ final class HomesManagementPricesController extends Controller
             ],
             'skipped_related_rows' => $skipped,
             'hasar_depozitosu' => $this->resolveId($payload) > 0 ? $this->currentHomeDamageDeposit($pdo, $this->resolveId($payload)) : null,
+            'extra_currency' => $this->resolveId($payload) > 0 ? $this->currentHomeExtraCurrency($pdo, $this->resolveId($payload)) : null,
         ]);
     }
 
@@ -593,6 +620,8 @@ final class HomesManagementPricesController extends Controller
             'skipped_related_rows' => $result['skipped'],
             // Villanin guncel hasar depozitosu (homes.hasar); ilan formu bununla esitlenir (Kaydet eski degeri yazmasin)
             'hasar_depozitosu' => $this->currentHomeDamageDeposit($pdo, $id),
+            // Temizlik / hasar ucretinin guncel ortak dovizi (homes.ekstra_doviz)
+            'extra_currency' => $this->currentHomeExtraCurrency($pdo, $id),
         ]);
     }
 

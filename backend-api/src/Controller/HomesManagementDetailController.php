@@ -628,9 +628,17 @@ final class HomesManagementDetailController extends Controller
         $selectedYear = isset($years[0]['yeardate']) ? (int) $years[0]['yeardate'] : 0;
 
         $siteSuffix = $this->siteDbTableSuffix($pdo, $siteId);
+        // Temizlik / hasar ucretinin dovizi: homes.ekstra_doviz{site soneki}, yoksa homes.ekstra_doviz (kolon yoksa bos)
+        $extraCurrencySelect = "'' AS ekstra_doviz";
+        foreach (array_unique(['ekstra_doviz' . $siteSuffix, 'ekstra_doviz']) as $extraCurrencyColumn) {
+            if ($this->columnExists($pdo, 'dbo', 'homes', $extraCurrencyColumn)) {
+                $extraCurrencySelect = "[{$extraCurrencyColumn}] AS ekstra_doviz";
+                break;
+            }
+        }
         $villa = $this->fetchOne(
             $pdo,
-            "SELECT doviz{$siteSuffix} AS doviz, hasar{$siteSuffix} AS hasar
+            "SELECT doviz{$siteSuffix} AS doviz, hasar{$siteSuffix} AS hasar, {$extraCurrencySelect}
              FROM homes
              WHERE id = :homeId",
             [':homeId' => $homeId]
@@ -700,6 +708,8 @@ final class HomesManagementDetailController extends Controller
             'selected_year' => $selectedYear,
             'currency' => $this->currencyCode($villa['doviz'] ?? ''),
             'damage_deposit' => $this->firstNonEmptyValue($villa, ['hasar']),
+            // Temizlik ve hasar depozitosunun ortak dovizi; bos ise panel villanin dovizini (currency) kullanir
+            'extra_currency' => $this->currencyCode($villa['ekstra_doviz'] ?? ''),
             'fiyat_tipleri' => [
                 ['id' => 'gunluk', 'title' => 'Gunluk'],
                 ['id' => 'haftalik', 'title' => 'Haftalik'],
