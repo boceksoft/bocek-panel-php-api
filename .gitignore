@@ -11,3 +11,6 @@ backend-api/.backups/
 Panel-kodlari
 /.idea/
 .idea
+
+backend-api/config/app.local.php.*
+!backend-api/config/app.local.php.example
