@@ -203,17 +203,21 @@ final class BtransController extends Controller
      * BTRANS bildirimine konu rezervasyonların bulunduğu yılları listeler.
      *
      * @Get("years")
+     * @query sites string Yalnızca bu sitelerin (kayitlar.site) yılları, virgülle ayrılmış (boş ya da 0 = tümü)
      */
     public function years(): void
     {
         $this->response->success([
-            'years' => $this->availableYears($this->db->pdo()),
+            'years' => $this->availableYears(
+                $this->db->pdo(),
+                $this->parseIdList($this->request->query('sites') ?? '')
+            ),
         ]);
     }
 
     /**
      * /btrans/records ekranının filtre seçeneklerini tek seferde döner:
-     * yıllar, aylar, gavel (kanun7464 belgeli/belgesiz) ve sanal POS.
+     * yıllar, aylar, gavel (kanun7464 belgeli/belgesiz), sanal POS ve site.
      * enabled=false olan filtre ekranda gösterilmez; records'a gönderilmesi de anlamsızdır.
      *
      * @Get("records/filters")
@@ -241,6 +245,13 @@ final class BtransController extends Controller
             }
         }
 
+        // Site seçimi yalnızca birden fazla site varsa anlamlıdır.
+        $siteList = $this->siteList($pdo);
+        $sitesEnabled = count($siteList) > 1;
+        $siteOptions = $sitesEnabled
+            ? array_merge([['value' => 0, 'label' => 'Tümü']], $siteList)
+            : [];
+
         $this->response->success([
             'years' => $this->availableYears($pdo),
             'months' => $months,
@@ -259,7 +270,35 @@ final class BtransController extends Controller
                 'default' => [0],
                 'options' => $sanalPosOptions,
             ],
+            'sites' => [
+                'enabled' => $sitesEnabled,
+                'multiple' => true,
+                'default' => [0],
+                'options' => $siteOptions,
+            ],
         ]);
+    }
+
+    /**
+     * dbo.sites listesi, filtre seçeneği biçiminde (tablo yoksa boş).
+     *
+     * @return array<int,array{value:int,label:string}>
+     */
+    private function siteList(PDO $pdo): array
+    {
+        try {
+            $rows = $pdo->query('SELECT id, site FROM dbo.sites ORDER BY id ASC')->fetchAll(PDO::FETCH_ASSOC);
+        } catch (\Throwable $e) {
+            return [];
+        }
+
+        $list = [];
+        foreach ($rows as $row) {
+            $id = (int) $row['id'];
+            $name = trim((string) ($row['site'] ?? ''));
+            $list[] = ['value' => $id, 'label' => $name !== '' ? $name : 'Site #' . $id];
+        }
+        return $list;
     }
 
     /**
@@ -287,20 +326,23 @@ final class BtransController extends Controller
     }
 
     /**
-     * Rezervasyon (rez_tarihi) bulunan, 2021 sonrası yıllar.
+     * Rezervasyon (rez_tarihi) bulunan, 2021 sonrası yıllar. Site seçiliyse ve kaydı yoksa boş döner.
      *
+     * @param int[] $siteIds
      * @return int[]
      */
-    private function availableYears(PDO $pdo): array
+    private function availableYears(PDO $pdo, array $siteIds = []): array
     {
         $years = [];
+        $siteFilter = $this->buildSiteFilter($siteIds);
 
         try {
             $stmt = $pdo->query(
                 "SELECT DISTINCT YEAR(TRY_CONVERT(date, rez_tarihi, 103)) AS tarih
-                 FROM dbo.kayitlar
+                 FROM dbo.kayitlar k
                  WHERE TRY_CONVERT(date, rez_tarihi, 103) IS NOT NULL
                    AND YEAR(TRY_CONVERT(date, rez_tarihi, 103)) > 2021
+                   {$siteFilter}
                  ORDER BY tarih ASC"
             );
             if ($stmt) {
@@ -315,8 +357,9 @@ final class BtransController extends Controller
             try {
                 $stmt = $pdo->query(
                     "SELECT DISTINCT YEAR(CONVERT(date, rez_tarihi, 103)) AS tarih
-                     FROM dbo.kayitlar
+                     FROM dbo.kayitlar k
                      WHERE rez_tarihi IS NOT NULL
+                       {$siteFilter}
                      ORDER BY tarih ASC"
                 );
                 if ($stmt) {
@@ -332,7 +375,7 @@ final class BtransController extends Controller
             }
         }
 
-        if (empty($years)) {
+        if (empty($years) && empty($siteIds)) {
             $currentYear = (int) date('Y');
             $years = range(2022, max(2022, $currentYear));
         }
@@ -351,6 +394,7 @@ final class BtransController extends Controller
      * @query hashurl string Kaydedilmiş bir BTRANS dosyasına ait kayıtları getirmek için hashurl
      * @query gavel int 0 = Tümü (varsayılan), 1 = Belgeli, 2 = Belgesiz
      * @query sanal_pos string Listelenecek (seçilen) sanal POS id'leri, virgülle ayrılmış (boş ya da 0 = tümü). Yalnızca config btrans_sanal_pos_filter açıkken.
+     * @query sites string Listelenecek site id'leri (kayitlar.site), virgülle ayrılmış (boş ya da 0 = tümü)
      */
     public function records(): void
     {
@@ -403,9 +447,12 @@ final class BtransController extends Controller
         // Sanal POS filtresi yalnızca config btrans_sanal_pos_filter açıkken uygulanır.
         $sanalPosEnabled = $this->sanalPosFilterEnabled();
         $sanalPosIds = $sanalPosEnabled
-            ? $this->parseSanalPosIds($this->request->query('sanal_pos') ?? $this->request->query('sanalPos') ?? '')
+            ? $this->parseIdList($this->request->query('sanal_pos') ?? $this->request->query('sanalPos') ?? '')
             : [];
         $sqlEkVeri .= $this->buildSanalPosFilter($sanalPosIds);
+
+        $siteIds = $this->parseIdList($this->request->query('sites') ?? '');
+        $sqlEkVeri .= $this->buildSiteFilter($siteIds);
 
         $company = $this->companySettings($pdo);
         $totalCount = $this->countPeriodRecords($pdo, $periodStart, $periodEnd, $sqlEkVeri);
@@ -426,6 +473,7 @@ final class BtransController extends Controller
                 // sanalPosEnabled false ise frontend sanal POS seçimini göstermez.
                 'sanalPosEnabled' => $sanalPosEnabled,
                 'sanalPos' => $sanalPosIds,
+                'sites' => $siteIds,
             ],
             'suggestedFileName' => $year . $monthStr . '-' . $page . '-' . $this->randomHash(24),
             'meta' => [
@@ -576,7 +624,7 @@ final class BtransController extends Controller
         ));
         // Sanal POS filtresi de (config açıksa) aynı şekilde uygulanır.
         if ($this->sanalPosFilterEnabled()) {
-            $gavelFilter .= $this->buildSanalPosFilter($this->parseSanalPosIds(
+            $gavelFilter .= $this->buildSanalPosFilter($this->parseIdList(
                 $this->request->input('sanal_pos') ?? $this->request->input('sanalPos')
                     ?? $this->request->query('sanal_pos') ?? $this->request->query('sanalPos') ?? ''
             ));
@@ -1209,14 +1257,14 @@ final class BtransController extends Controller
     }
 
     /**
-     * sanal_pos parametresini sayısal POS id listesine çevirir. "0" (Tümü) varsa boş liste döner.
+     * sanal_pos / sites parametresini sayısal id listesine çevirir. "0" (Tümü) varsa boş liste döner.
      *
-     * @param mixed $sanalPos virgülle ayrılmış metin veya dizi
+     * @param mixed $value virgülle ayrılmış metin veya dizi
      * @return int[]
      */
-    private function parseSanalPosIds($sanalPos): array
+    private function parseIdList($value): array
     {
-        $parts = is_array($sanalPos) ? $sanalPos : explode(',', (string) $sanalPos);
+        $parts = is_array($value) ? $value : explode(',', (string) $value);
         $ids = [];
         foreach ($parts as $part) {
             $part = trim((string) $part);
@@ -1240,6 +1288,17 @@ final class BtransController extends Controller
     private function buildSanalPosFilter(array $ids): string
     {
         return $ids ? ' AND k.VirtualPosId IN (' . implode(',', $ids) . ') ' : '';
+    }
+
+    /**
+     * Yalnızca seçilen sitelerin rezervasyonlarını bırakır. Sitesi boş / 0 olan eski kayıtlar site 1 sayılır
+     * (siteDomain ile aynı kural).
+     *
+     * @param int[] $ids
+     */
+    private function buildSiteFilter(array $ids): string
+    {
+        return $ids ? ' AND ISNULL(NULLIF(k.site, 0), 1) IN (' . implode(',', $ids) . ') ' : '';
     }
 
     /**
