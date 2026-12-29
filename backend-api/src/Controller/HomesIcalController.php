@@ -14,6 +14,8 @@ use PDO;
  *   POST /homes-ical       homes.ical ve homes.ical_gecelik'i kaydeder
  *   POST /homes-ical/sync  sitedeki /ical/icalsync.php?id= betigini calistirir (eski panel: "Ice Aktar")
  *   POST /homes-ical/key   disa aktarma anahtari yoksa dbo.IcalKeys'e yazar (link: {site}/ics/{AccessKey}.ics)
+ *   POST /homes-ical/key/regenerate  eski anahtarlari siler, yenisini yazar (eski link gecersiz olur)
+ *   POST /homes-ical/key/delete      villanin tum anahtarlarini siler (link kaldirilir)
  *   POST /homes-ical/apply iCal etkinliklerini dolu tablosuna (ical = 1) fark olarak uygular (Natsisa.Worker.Ical cagirir)
  *
  * iCal'i indirip okumak Natsisa.Worker.Ical'dadir; burada yalnizca gelen etkinlikler dolu'ya uygulanir.
@@ -302,6 +304,108 @@ final class HomesIcalController extends Controller
             'created' => $created,
             'export_url' => $this->siteDomain() . '/ics/' . $key . '.ics',
         ]);
+    }
+
+    /**
+     * Disa aktarma linkini yeniler: villanin eski anahtarlari silinir, yenisi yazilir. Eski link calismaz olur.
+     * Ikisi tek transaction'dadir; hata olursa eski link gecerli kalir.
+     *
+     * @Post("key/regenerate")
+     * @body id int required Emlak kimligi
+     */
+    public function regenerateKey(): void
+    {
+        $this->replaceKeys(true);
+    }
+
+    /**
+     * Disa aktarma linkini kaldirir: villanin tum anahtarlari silinir (yalnizca sonuncusu silinse eskisi devreye girerdi).
+     *
+     * @Post("key/delete")
+     * @body id int required Emlak kimligi
+     */
+    public function deleteKey(): void
+    {
+        $this->replaceKeys(false);
+    }
+
+    private function replaceKeys(bool $createNew): void
+    {
+        $id = $this->homeId((int) $this->request->input('id', 0));
+        $pdo = $this->db->pdo();
+        $this->assertHome($pdo, $id);
+        $this->assertNotKiralamaTakvimi($pdo, $id);
+        if (!$this->tableExists($pdo, 'IcalKeys')) {
+            throw new HttpException('Bu sitede IcalKeys tablosu yok; iCal linki kullanılamaz.', 'NOT_SUPPORTED', 422);
+        }
+
+        $newKey = null;
+        $pdo->beginTransaction();
+        try {
+            $select = $pdo->prepare('SELECT AccessKey FROM dbo.IcalKeys WITH (UPDLOCK, HOLDLOCK) WHERE HomeId = :id');
+            $select->execute([':id' => $id]);
+            $oldKeys = $select->fetchAll(PDO::FETCH_COLUMN);
+
+            $pdo->prepare('DELETE FROM dbo.IcalKeys WHERE HomeId = :id')->execute([':id' => $id]);
+            if ($createNew) {
+                $newKey = bin2hex(random_bytes(12));
+                $pdo->prepare('INSERT INTO dbo.IcalKeys (HomeId, AccessKey) VALUES (:id, :key)')
+                    ->execute([':id' => $id, ':key' => $newKey]);
+            }
+            $pdo->commit();
+        } catch (\Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw new HttpException(
+                ($createNew ? 'iCal linki yenilenemedi: ' : 'iCal linki kaldırılamadı: ') . $e->getMessage(),
+                'DB_UPDATE_FAILED',
+                500
+            );
+        }
+
+        $cacheCleared = $this->deleteExportCache($oldKeys);
+        $this->response->success([
+            'id' => $id,
+            'removed' => count($oldKeys),
+            'export_url' => $newKey !== null ? $this->siteDomain() . '/ics/' . $newKey . '.ics' : '',
+            'warning' => $cacheCleared
+                ? ''
+                : 'Eski takvim dosyası sitede kalmış olabilir (/ical/cache); elle silinmesi gerekebilir.',
+        ]);
+    }
+
+    /**
+     * Eski anahtarlarin {site koku}/ical/cache/{anahtar}.ics dosyalarini siler; aksi halde dosya adresi acik kalir.
+     * Site koku HtmlCacheCleaner ile ayni: html_cache_root, bossa backend-api'nin bir ust klasoru.
+     *
+     * @param array<int,mixed> $keys
+     * @return bool dosyalarin kalmadigi biliniyorsa true
+     */
+    private function deleteExportCache(array $keys): bool
+    {
+        if ($keys === []) {
+            return true;
+        }
+        $root = trim((string) ($this->app['html_cache_root'] ?? ''));
+        $dir = ($root !== '' ? rtrim($root, '/\\') : dirname(__DIR__, 3)) . '/ical/cache';
+        if (!is_dir($dir)) {
+            return false;
+        }
+        $cleared = true;
+        foreach ($keys as $key) {
+            // Anahtar dosya adina girer: yalnizca harf / rakam (klasor disina cikilamaz).
+            if (preg_match('/^[A-Za-z0-9]+$/D', trim((string) $key)) !== 1) {
+                $cleared = false;
+                continue;
+            }
+            $file = $dir . '/' . trim((string) $key) . '.ics';
+            if (is_file($file) && !@unlink($file)) {
+                $cleared = false;
+            }
+        }
+
+        return $cleared;
     }
 
     /**

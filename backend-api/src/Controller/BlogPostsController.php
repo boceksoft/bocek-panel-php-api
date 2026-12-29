@@ -68,7 +68,8 @@ final class BlogPostsController extends CmsPagesController
         // yeni_blog_ekle.asp blog yazisini blog kok sayfasinin (cat) altina ekler; kok, mevcut yazilardan okunur.
         $values += [
             'tarih' => date('Y-m-d\TH:i:s'), 'aktif' => 0, 'favori' => 0, 'menu' => 0, 'menu2' => 0,
-            'static' => 0, 'haber' => 0, 'blog' => 1, 'cat' => $this->blogRootCat($pdo, $table),
+            // Blog formunda sitemap secenegi yok; bos kalirsa site yaziyi noindex basiyor.
+            'sitemap' => 1, 'static' => 0, 'haber' => 0, 'blog' => 1, 'cat' => $this->blogRootCat($pdo, $table),
         ];
         if (!isset($values['siralama']) && in_array('siralama', $present, true)) {
             $stmt = $pdo->prepare('SELECT ISNULL(MAX(siralama), 0) FROM dbo.[' . $table . '] WHERE ' . $this->scope($present));

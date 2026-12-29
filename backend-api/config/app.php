@@ -83,6 +83,11 @@ return [
     // durumuna sayilmaz. Kayitli keywords degerlerine dokunulmaz. Villa Kiralama > Config ekranindan degistirilir.
     'seo_meta_keywords' => true,
 
+    // true: sitenin on yuzu aktif ama yayin tarihi (sayfalar.tarih) ileride olan blog yazisini tarihi gelene kadar gizliyor.
+    // Panelde ileri tarih secilince yazi otomatik aktif olur ve "Zamanlandi" gosterilir. Sadece destekleyen sitede acin
+    // (villaciniz); digerlerinde yazi hemen yayina girer. Villa Kiralama > Config ekranindan degistirilir.
+    'blog_scheduling' => false,
+
     // true: Sayfalar (CMS), Emlak Kategorileri ve Bolge Yonetimi duzenleme ekranlarinda "Sikca Sorulan Sorular" bolumu
     // gosterilir; sorular dbo.faq tablosundan okunur/yazilir (islm 'sayfa' / 'kategori' / 'bolge', cat = oge id, site).
     // false (varsayilan): bolum yok, faq tablosuna dokunulmaz. Villa Kiralama > Config ekranindan degistirilir.
@@ -365,6 +370,10 @@ return [
     //                              ('uploads/imza.jpg' -> https://cdn.site.com/uploads/imza.jpg). Boşsa değişken boş.
     //   payment_row_badges:        ödeme satırlarında "Kredi Kartı - Havale" / "Nakit - Havale" etiketleri (ovillam: true).
     //   cleaning_label:            temizlik satırının adı (ovillam: 'Kısa Süreli K. Ödemesi', garantivillam: 'Temizlik Ücreti').
+    //   remaining_label:           konaklamadan kalan (kayitlar.kalan) satırının adı. Boş: 'Villaya Girişte Ödenecek Tutar'.
+    //   entry_total_label:         verilirse opsiyon mailine bu adla "kalan + ek ücretler" toplam satırı eklenir, onay
+    //                              mailinde 'Kalan Tutar' yerine bu ad yazılır. villaciniz: 'Konaklamadan Kalan' /
+    //                              'Girişte Ödenecek Toplam (hasar depozitosu hariç)'.
     //   heated_pool:               ısıtmalı havuz satırının adı ve biçimi (format = true: panel doviz_cevir_format,
     //                              "1.500 TL"). Kolonlar reservation_extras.pool'dan okunur (flag_column yoksa tutar
     //                              boş/0 değilse yazılır). garantivillam: ['label' => 'Havuz Isıtma Ücreti', 'format' => true]
@@ -376,6 +385,8 @@ return [
         'link_params' => 'auth_key',
         'payment_row_badges' => true,
         'cleaning_label' => 'Kısa Süreli K. Ödemesi',
+        'remaining_label' => '',
+        'entry_total_label' => '',
         'heated_pool' => ['label' => 'Isıtmalı Havuz Ücreti', 'format' => false],
     ],
 
@@ -624,6 +635,7 @@ return [
         'destinations_short_description' => 'bool',
         'categories_icon_upload' => 'bool',
         'seo_meta_keywords' => 'bool',
+        'blog_scheduling' => 'bool',
         'faq_management' => 'bool',
         'public_holidays' => 'bool',
         'promotion_code_homes' => 'bool',

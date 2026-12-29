@@ -924,7 +924,7 @@ final class ReservationdetailController extends Controller
     /**
      * config reservation_mail (varsayılanlarla birleştirilmiş).
      *
-     * @return array{bank_html_style:string,active_bank_accounts_only:bool,relative_url_base:string,signature_url:string,payment_row_badges:bool,cleaning_label:string,heated_pool:array{label:string,format:bool}}
+     * @return array{bank_html_style:string,active_bank_accounts_only:bool,relative_url_base:string,signature_url:string,payment_row_badges:bool,cleaning_label:string,remaining_label:string,entry_total_label:string,heated_pool:array{label:string,format:bool}}
      */
     private function mailSettings(): array
     {
@@ -947,6 +947,9 @@ final class ReservationdetailController extends Controller
             'cleaning_label' => trim((string) ($config['cleaning_label'] ?? '')) !== ''
                 ? trim((string) $config['cleaning_label'])
                 : 'Kısa Süreli K. Ödemesi',
+            // Boşsa panel etiketleri ("Villaya Girişte Ödenecek Tutar" / "Kalan Tutar") ve satırları aynen kalır.
+            'remaining_label' => trim((string) ($config['remaining_label'] ?? '')),
+            'entry_total_label' => trim((string) ($config['entry_total_label'] ?? '')),
             // Kolonlar reservation_extras.pool'dan (rezervasyon güncelleme ile aynı kaynak); burada sadece görünüm.
             'heated_pool' => [
                 'label' => trim((string) ($heated['label'] ?? '')) !== '' ? trim((string) $heated['label']) : 'Isıtmalı Havuz Ücreti',
@@ -992,7 +995,10 @@ final class ReservationdetailController extends Controller
         $prepaid = '';
         if ($partial) {
             $prepaid .= $this->mailClassicRow('Ön Ödeme Tutarı' . $badge('Kredi Kartı - Havale'), $value($reservation['on_odeme'] ?? ''));
-            $prepaid .= $this->mailClassicRow('Villaya Girişte Ödenecek Tutar' . $badge('Nakit - Havale'), $value($reservation['kalan'] ?? ''));
+            $remainingLabel = $settings['remaining_label'] !== ''
+                ? htmlspecialchars($settings['remaining_label'], ENT_QUOTES, 'UTF-8')
+                : 'Villaya Girişte Ödenecek Tutar';
+            $prepaid .= $this->mailClassicRow($remainingLabel . $badge('Nakit - Havale'), $value($reservation['kalan'] ?? ''));
         }
 
         $stay = $this->feeNumber($reservation['toplam_tutar'] ?? '');
@@ -1065,15 +1071,23 @@ final class ReservationdetailController extends Controller
         $total = $stay + $extraTotal;
         $paid = $partial ? $this->feeNumber($reservation['on_odeme'] ?? '') : $stay;
 
+        $entryTotalLabel = htmlspecialchars($settings['entry_total_label'], ENT_QUOTES, 'UTF-8');
+
         // Onay maili: panel şablonunda elektrik satırı yoktu ama tutarı genel toplama giriyordu; burada satır da gösterilir.
         $approved = $cleaningRow . $electricityRow . $heatedRow . $extraPaymentRows
             . $this->mailClassicRow('Genel Toplam', $this->mailClassicMoney($total, $doviz))
             . $this->mailClassicRow('Ödenen', $this->mailClassicMoney($paid, $doviz))
-            . $this->mailClassicRow('Kalan Tutar', $this->mailClassicMoney($total - $paid, $doviz));
+            . $this->mailClassicRow($entryTotalLabel !== '' ? $entryTotalLabel : 'Kalan Tutar', $this->mailClassicMoney($total - $paid, $doviz));
+
+        // entry_total_label verilmişse opsiyon mailinin ek ücret satırlarının altına "Girişte Ödenecek Toplam" gelir
+        // (genel toplam - ödenen; onay mailindeki son satırla aynı tutar, hasar depozitosu hariç).
+        $entryTotalRow = $entryTotalLabel !== '' && $total - $paid > 0
+            ? $this->mailClassicRow('<b>' . $entryTotalLabel . '</b>', $this->mailClassicMoney($total - $paid, $doviz))
+            : '';
 
         return [
             'onOdemeHtml' => $prepaid,
-            'ekstraHtml' => $cleaningRow . $electricityRow . $heatedRow . $extraPaymentRows,
+            'ekstraHtml' => $cleaningRow . $electricityRow . $heatedRow . $extraPaymentRows . $entryTotalRow,
             'onayHtml' => $approved,
             'genelToplam' => $this->mailClassicMoney($total, $doviz),
             'konaklamaTutari' => $this->mailClassicMoney($stay, $doviz),
@@ -1197,6 +1211,11 @@ final class ReservationdetailController extends Controller
                 'elektrik' => 'Electricity Fee', 'isitma' => 'Heated Fee', 'toplam' => 'Total Amount to be Paid on Entry']
             : ['on' => 'Ön Ödeme Tutarı', 'kalan' => 'Villaya Girişte Ödenecek Tutar', 'temizlik' => 'Temizlik Ücreti',
                 'elektrik' => 'Elektrik Ücreti', 'isitma' => 'Isıtmalı Havuz Ücreti', 'toplam' => 'Girişte Ödenecek Toplam Tutar'];
+        if (!$english) {
+            $settings = $this->mailSettings();
+            $labels['kalan'] = $settings['remaining_label'] !== '' ? $settings['remaining_label'] : $labels['kalan'];
+            $labels['toplam'] = $settings['entry_total_label'] !== '' ? $settings['entry_total_label'] : $labels['toplam'];
+        }
 
         $html = '';
         $remaining = 0.0;

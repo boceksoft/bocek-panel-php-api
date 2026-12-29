@@ -353,6 +353,31 @@ abstract class Controller
     }
 
     /**
+     * API sure tipini (1 suresiz, 2 sureli) kanun7464'te sureyi tutan butun kolonlara cevirir; kolonlar birbiriyle celismesin.
+     * belgeSuresiTipi 1/2, GavelBelgeSureli 0/1 tutar. Ayardaki kolon her zaman, digerleri tabloda varsa doner.
+     *
+     * @param mixed $value
+     * @return array<string,int|null> kolon adi => deger
+     */
+    protected function gavelDurationValues($value): array
+    {
+        $configured = $this->gavelDurationColumn();
+        $values = [$configured => $this->gavelDurationDbValue($value)];
+
+        $value = trim((string) $value);
+        $tip = ($value === '1' || $value === '2') ? (int) $value : null;
+        $known = ['belgeSuresiTipi' => $tip, 'GavelBelgeSureli' => $tip === null ? null : $tip - 1];
+        foreach ($known as $column => $dbValue) {
+            if (strcasecmp($column, $configured) !== 0
+                && \App\Support\SchemaColumns::exists($this->db->pdo(), 'dbo.kanun7464', $column)) {
+                $values[$column] = $dbValue;
+            }
+        }
+
+        return $values;
+    }
+
+    /**
      * Silinen rezervasyonun veritabanındaki dolu.durum kodu (ayar: reservation_deleted_status, varsayılan 5).
      */
     protected function deletedStatus(): int

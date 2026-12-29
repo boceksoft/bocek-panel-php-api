@@ -266,7 +266,7 @@ final class HomesController extends Controller
         $sql = $this->buildSql(compact(
             'dbt', 'doviz', 'takvimSelect', 'hedefKur', 'ksqlx', 'ksql', 'nettarihSql',
             'takvimCross', 'hasDate', 't1', 't2', 'dsql2', 'takvimWhere', 'includeInactive', 'onlyInactive',
-            'gun', 'kisasureli', 'availabilitySelect', 'evkoduSelect', 'finRateId', 'finCurrencyId', 'hasarExpr',
+            'gun', 'kisasureli', 'mimicFrontend', 'availabilitySelect', 'evkoduSelect', 'finRateId', 'finCurrencyId', 'hasarExpr',
             'extraCurrencySql'
         ));
 
@@ -425,13 +425,10 @@ final class HomesController extends Controller
                 return $v > 0;
             });
             if ($bolgeIds) {
-                if ($mimicFrontend) {
-                    $bolgeIds = $this->resolveDescendantIds($pdo, 'destinations', $bolgeIds);
-                }
-                $parts = array_map(function ($b) {
-                    return "({$b} IN (d2.id, d1.id, d0.id))";
-                }, $bolgeIds);
-                $sql .= ' AND (' . implode(' OR ', $parts) . ')';
+                // Bolge agaci her derinlikte olabilir (Antalya > Kas > Kalkan > ...): secilen bolgenin
+                // tum alt bolgeleri cozulur, villa kendi bolgesiyle eslestirilir.
+                $bolgeIds = $this->resolveDescendantIds($pdo, 'destinations', array_values($bolgeIds));
+                $sql .= ' AND d2.id IN (' . implode(',', $bolgeIds) . ')';
             }
         }
 
@@ -700,6 +697,9 @@ final class HomesController extends Controller
     {
         $homeRate = "TRY_CONVERT(decimal(18, 6), NULLIF(CONVERT(varchar(64), h.kur), ''))";
         $currencyRate = 'rate_num.rate';
+        // Panel aramasi: villa agacin ilk iki seviyesindeki bir bolgeye bagliysa ust bolgesi eksik diye elenmez.
+        // mimicFrontend: siteyle ayni sonuc icin eski (uc seviye zorunlu) kural korunur.
+        $parentJoin = !empty($c['mimicFrontend']) ? 'INNER JOIN' : 'LEFT JOIN';
         $price = '(fiyatlar_num.sqfiyat + ISNULL(cleaning_fee.val, 0))';
         $hasarExpr = $c['hasarExpr'] ?? null;
         if ($hasarExpr !== null) {
@@ -850,7 +850,7 @@ SELECT
     {$c['ksqlx']}
     h.banyo, 
     " . (empty($c['includeInactive']) ? '' : "h.aktif{$c['dbt']} AS aktif,") . "
-    d1.baslik{$c['dbt']} + ' / ' + d2.baslik{$c['dbt']} AS bolgebaslik,
+    ISNULL(d1.baslik{$c['dbt']} + ' / ', '') + d2.baslik{$c['dbt']} AS bolgebaslik,
     mm.val AS mm,
     bosluklar.girisbosluk, bosluklar.cikisbosluk,
     h.emlak_tipi, h.kategori
@@ -899,12 +899,12 @@ CROSS APPLY (
 {$cleaningCross}
 INNER JOIN tip t ON t.id = h.emlak_tipi
 INNER JOIN destinations d2 ON d2.id = h.emlak_bolgesi
-INNER JOIN destinations d1 ON d1.id = d2.cat
-INNER JOIN destinations d0 ON d0.id = d1.cat
+{$parentJoin} destinations d1 ON d1.id = d2.cat
+{$parentJoin} destinations d0 ON d0.id = d1.cat
 LEFT  JOIN destinations d ON d.id = d0.cat
 LEFT  JOIN kanun7464 kanun ON kanun.homeId = h.id
 WHERE " . (empty($c['includeInactive']) ? "h.aktif{$c['dbt']} = 1" : (empty($c['onlyInactive']) ? '1 = 1' : "ISNULL(h.aktif{$c['dbt']}, 0) <> 1")) . "
-  AND d2.aktif = 1 AND d1.aktif = 1 AND t.aktif = 1
+  AND d2.aktif = 1 AND (d1.id IS NULL OR d1.aktif = 1) AND t.aktif = 1
   AND fiyatlar_num.sqfiyat > 0
   AND rate_num.rate > 0
   AND " . $this->homesNotDeletedSql($this->db->pdo(), 'h') . "
