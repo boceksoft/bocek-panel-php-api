@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Controller;
 
 use App\Core\HttpException;
+use App\Support\HomesBelge;
 use App\Support\HomesCode;
 use App\Support\HomesEmptySeasons;
 use App\Support\HomesExtraFields;
@@ -17,6 +18,8 @@ use PDOStatement;
  */
 final class HomesManagementDetailCreateController extends Controller
 {
+    use HomesBelge;
+
     /**
      * Yeni emlak olusturur.
      *
@@ -28,6 +31,7 @@ final class HomesManagementDetailCreateController extends Controller
         $updates = $this->homesUpdates($payload);
         $mesafeler = $this->mesafelerPayload($payload);
         $hasBakimciContactPayload = $this->hasBakimciContactPayload($payload);
+        $belge = $this->belgePayload($payload);
 
         if ($updates === [] && $mesafeler === [] && !$hasBakimciContactPayload
             && !HomesExtraFields::hasRelationPayload($this->app, $payload)
@@ -51,6 +55,10 @@ final class HomesManagementDetailCreateController extends Controller
             $autoCode = HomesCode::applyAuto($pdo, $this->app, $id, $payload, true);
             $bakimciAssignmentResult = $this->safeSyncBakimciAssignment($pdo, $id, $updates);
             $bakimciResult = $this->safeUpdateBakimciContact($pdo, $id, $payload);
+            // Belge bilgileri (kanun7464). Yazilmazsa ekran ilk kayittan sonra belge no'yu bos yukler ve sonraki kayitta siler.
+            $belgeResult = $belge !== null
+                ? $this->upsertBelge($pdo, $id, $belge)
+                : ['updated' => 0, 'skipped' => []];
             $pdo->commit();
         } catch (\Throwable $e) {
             if ($pdo->inTransaction()) {
@@ -76,13 +84,15 @@ final class HomesManagementDetailCreateController extends Controller
                 'bos_sezonlar' => $emptySeasonResult['created'],
                 'bakimci_assignment' => $bakimciAssignmentResult['updated'],
                 'bakimci' => $bakimciResult['updated'],
+                'belge' => $belgeResult['updated'],
             ],
             'skipped_related_rows' => array_merge(
                 $mesafelerResult['skipped'],
                 $ekIliskiResult['skipped'],
                 $emptySeasonResult['skipped'],
                 $bakimciAssignmentResult['skipped'],
-                $bakimciResult['skipped']
+                $bakimciResult['skipped'],
+                $belgeResult['skipped']
             ),
             'skipped_related_sections' => $this->skippedRelatedSections($payload),
         ], 201);
@@ -376,6 +386,11 @@ final class HomesManagementDetailCreateController extends Controller
             HomesExtraFields::siteSuffix($this->app, $this->siteId($payload))
         ) as $column => $value) {
             $updates[$column] = $value;
+        }
+
+        // Config homes_belge_no_homes: belge no kanun7464'e ek olarak homes.gavelBelgeNo'ya da yazilir (kolon yoksa insertHome atlar).
+        if (!empty($this->app['homes_belge_no_homes']) && array_key_exists('gavelbelgeno', $payload)) {
+            $updates['gavelBelgeNo'] = $this->normalizeScalar($payload['gavelbelgeno']);
         }
 
         return $updates;

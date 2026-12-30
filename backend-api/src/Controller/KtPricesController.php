@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Controller;
 
+use App\Support\HeatingExtra;
 use App\Core\HttpException;
 use App\Support\Uploads;
 use PDO;
@@ -197,6 +198,10 @@ final class KtPricesController extends Controller
             'syncType' => (string) $row['SyncType'],
             'snapshot' => $snapshot,
             'diff' => $diff,
+            // Isıtması ekstra ücretlerde tutulan site: ısıtma sezon satırlarında değil ayrı bölümde gösterilir.
+            // heating null + heatingInExtras true = bilgi tutulmaya başlanmadan önceki kayıt
+            'heating' => HeatingExtra::planView($snapshot['isitmaEkstra'] ?? null, (string) $row['CreatedDate']),
+            'heatingInExtras' => HeatingExtra::enabled(),
             'siteDiscounts' => ($row['SyncType'] === 'Discount' && is_array($site)) ? ($site['discounts'] ?? []) : null,
             'importMessage' => $row['ImportMessage'],
             'importResponse' => $importResponse,
@@ -441,10 +446,10 @@ final class KtPricesController extends Controller
         $from = strtotime($fromDate ?: date('Y-m-d'));
         $to = strtotime('+3 years', $from);
 
-        // Sitede ısıtma kolonu yoksa ısıtma karşılaştırılmaz
+        // Sitede ısıtma kolonu yoksa ya da ısıtma ekstra ücretlerde tutuluyorsa (HeatingExtra) ısıtma karşılaştırılmaz
         $compareIsitma = false;
         foreach ($site as $s) {
-            if (is_array($s) && array_key_exists('isitmaFiyat', $s)) {
+            if (!\App\Support\HeatingExtra::enabled() && is_array($s) && array_key_exists('isitmaFiyat', $s)) {
                 $compareIsitma = true;
                 break;
             }

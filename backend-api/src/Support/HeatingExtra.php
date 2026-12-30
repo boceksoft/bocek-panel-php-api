@@ -44,6 +44,39 @@ final class HeatingExtra
     }
 
     /**
+     * /api PriceImport ciktisindaki isitmaEkstra (IsitmaEkstra::takvimdenAktar) -> ekrandaki isitma tablolari.
+     * $from (yyyy-mm-dd) verilirse kaldirilan satirlar o gunden baslatilir: onceki gunler sitede kalir.
+     *
+     * @param mixed $plan
+     * @return array<string,mixed>|null
+     */
+    public static function planView($plan, string $from = ''): ?array
+    {
+        if (!is_array($plan)) {
+            return null;
+        }
+        $map = static function ($row) use ($from): array {
+            return [
+                'title' => (string) ($row['title'] ?? 'Havuz Isıtma'),
+                'startDate' => max($from, (string) ($row['start_date'] ?? '')),
+                'endDate' => (string) ($row['end_date'] ?? ''),
+                'amount' => (float) ($row['amount'] ?? 0),
+                'currency' => (string) ($row['doviz'] ?? ''),
+                'perStay' => (int) ($row['Type'] ?? 0) === 1,
+                'optional' => (string) ($row['IsOptional'] ?? '1') !== '0',
+            ];
+        };
+
+        return [
+            'inCalendar' => !empty($plan['takvimde']),
+            'incoming' => array_map($map, array_values((array) ($plan['eklenecek'] ?? []))),
+            'toDelete' => array_map($map, array_values((array) ($plan['silinecek'] ?? []))),
+            'calendar' => array_map($map, array_values((array) ($plan['gelen'] ?? []))),
+            'error' => isset($plan['hata']) ? (string) $plan['hata'] : null,
+        ];
+    }
+
+    /**
      * Diger dillerin baslik kolonlari (title_s2 ...): api/config.php IsitmaEkstraBasliklar, orn. ["_s2" => "Pool Heating Fee"].
      *
      * @return array<string,string> kolon => baslik

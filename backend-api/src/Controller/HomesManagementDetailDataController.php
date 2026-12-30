@@ -364,6 +364,16 @@ final class HomesManagementDetailDataController extends Controller
                  ORDER BY ExtraPaymentTypeId ASC"
             );
             if ($rows !== []) {
+                // Isitmasi ekstra ucretlerde tutulan sitede isitma sezona bagli degildir: diger ek ucretler gibi
+                // opsiyonel / zorunlu ve gecelik / konaklama boyu secilir
+                if (\App\Support\HeatingExtra::enabled()) {
+                    foreach ($rows as $key => $row) {
+                        if (\App\Support\HeatingExtra::isType((string) ($row['code'] ?? ''), (string) ($row['home_column_base'] ?? ''))) {
+                            $rows[$key]['home_column_base'] = '';
+                        }
+                    }
+                }
+
                 return $rows;
             }
         } catch (\PDOException $e) {

@@ -664,9 +664,9 @@ final class HomesManagementDetailController extends Controller
 
         // Sezon isitma alanlari: config homes_season_heating / homes_season_heating_off acik VE kolon varsa
         // (kolon bazi sitelerde kullanilmadan duruyor; varsayilan kapali).
-        $hasHeating = !empty($this->app['homes_season_heating'])
+        $hasHeating = !\App\Support\HeatingExtra::enabled() && !empty($this->app['homes_season_heating'])
             && $this->columnExists($pdo, 'dbo', 'sezonlar', 'isitmaFiyat');
-        $hasHeatingOff = !empty($this->app['homes_season_heating_off'])
+        $hasHeatingOff = !\App\Support\HeatingExtra::enabled() && !empty($this->app['homes_season_heating_off'])
             && $this->columnExists($pdo, 'dbo', 'sezonlar', 'isitmaHizmetDisi');
         $weekendPrices = \App\Support\HomesPriceTable::weekendEnabled($pdo, $this->app);
 
@@ -842,7 +842,9 @@ final class HomesManagementDetailController extends Controller
                 'type_id' => (int) ($row['ExtraPaymentTypeId'] ?? 0),
                 'type_code' => $this->firstNonEmptyValue($row, ['type_code']),
                 'title' => $this->firstNonEmptyValue($row, ['type_name']),
-                'home_column_base' => $this->firstNonEmptyValue($row, ['home_column_base']),
+                'home_column_base' => \App\Support\HeatingExtra::enabled()
+                    && \App\Support\HeatingExtra::isType((string) ($row['type_code'] ?? ''), (string) ($row['home_column_base'] ?? ''))
+                    ? '' : $this->firstNonEmptyValue($row, ['home_column_base']),
                 'currency_id' => (int) ($row['CurrencyId'] ?? 0),
                 'fiyat_tipi' => $this->firstNonEmptyValue($row, ['PriceType']),
                 'amount' => $this->firstNonEmptyValue($row, ['Value']),
