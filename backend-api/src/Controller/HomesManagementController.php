@@ -30,6 +30,7 @@ final class HomesManagementController extends Controller
      * @query last_minute int Last minute status
      * @query year int Season year
      * @query missing_year int If 1, returns homes without season in year
+     * @query season_priced int 1: year / missing_year filtresinde sadece fiyati 0'dan buyuk sezonlar sayilir
      * @query document string Comma separated document filters
      * @query tamamlanma int 1: %100 tamamlanmis, 0: %100 olmayan villalar
      * @query seo int 1: SEO puani %100 olan, 0: %100 olmayan villalar
@@ -177,6 +178,11 @@ final class HomesManagementController extends Controller
 
         $year = $this->pInt('year', $this->pInt('yil', 0));
         $missingYear = $this->p('missing_year') !== '' ? $this->p('missing_year') : $this->p('yilrw');
+        // Fiyati 0 olan (bos acilmis) sezonlar istenirse yok sayilir; parametre yoksa eski davranis aynen surer.
+        $seasonPriced = $year > 0 && $this->p('season_priced') === '1';
+        $seasonPricedSql = $seasonPriced
+            ? "\n          AND TRY_CONVERT(float, REPLACE(CONVERT(varchar(64), sz.fiyat), ',', '.')) > 0"
+            : '';
         if ($year > 0) {
             $where[] = $missingYear === '1' ? 'season.exists_value = 0' : 'season.exists_value = 1';
             $params[':yearStart'] = $year . '-01-01';
@@ -382,7 +388,7 @@ OUTER APPLY (
           AND sz.islem_id = h.id
           AND sz.site = {$priceSiteId}
           AND COALESCE(TRY_CONVERT(date, sz.tarih1, 103), TRY_CONVERT(date, sz.tarih1, 23)) <= CONVERT(date, :yearEnd, 23)
-          AND COALESCE(TRY_CONVERT(date, sz.tarih2, 103), TRY_CONVERT(date, sz.tarih2, 23)) >= CONVERT(date, :yearStart, 23)
+          AND COALESCE(TRY_CONVERT(date, sz.tarih2, 103), TRY_CONVERT(date, sz.tarih2, 23)) >= CONVERT(date, :yearStart, 23){$seasonPricedSql}
     )" : '0 = 1') . " THEN 1 ELSE 0 END AS exists_value
 ) AS season
 WHERE {$whereSql}
@@ -598,6 +604,8 @@ WHERE {$whereSql}
                 'per_page' => $allRows ? $total : $perPage,
                 'total_pages' => $allRows ? 1 : (int) ceil($total / max(1, $perPage)),
                 'count' => count($rows),
+                // Yil filtresinde 0 fiyatli sezonlar elendi mi (MCP asistani eski surumu bununla ayirt eder)
+                'season_priced' => $seasonPriced,
             ],
         ]);
     }
