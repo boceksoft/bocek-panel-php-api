@@ -19,6 +19,7 @@ use PDO;
  *   GET /backend-api/reports/today-cancelled -> bugün iptal edilen / süresi dolan / silinen rezervasyonlar
  *   GET /backend-api/reports/potential       -> günlük talep ve fırsat dağılımı (potansiyel rapor)
  *   GET /backend-api/reports/potential-options -> potansiyel raporu villa/bölge filtreleri
+ *   GET /backend-api/reports/sales-by-channel -> onaylı rezervasyonların satış kanalına (firmaya) göre dağılımı
  *   GET /backend-api/reports/promotion-codes -> promosyon kodları (değer, stok, geçerlilik) ve rezervasyonlardaki kullanımı
  *   GET /backend-api/reports/demand-periods  -> en çok talep alan dönemler, lead time ve gece dağılımı
  *   GET /backend-api/reports/occupancy       -> verilen konaklama aralıkları için portföy doluluğu (%)
@@ -83,6 +84,9 @@ final class ReportsController extends Controller
 
     /** Potansiyel raporu rezervasyon listesindeki en fazla kayıt. */
     private const MAX_POTENTIAL_RESERVATIONS = 5000;
+
+    /** Satış kanalı raporu listesindeki en fazla kayıt (kanal toplamları sınırsızdır). */
+    private const MAX_CHANNEL_SALES = 1000;
 
     /**
      * Bugünkü satışlar ile genel ciro, komisyon ve rezervasyon sayılarını döner.
@@ -234,6 +238,7 @@ WHERE {$filterColumn} >= {$range['start']} AND {$filterColumn} < {$range['end']}
      * @query endDate string Bitiş tarihi, dahil (YYYY-MM-DD veya DD.MM.YYYY), varsayılan bugün
      * @query villaIds string Virgülle ayrılmış villa (homes.id) kimlikleri
      * @query regionIds string Virgülle ayrılmış bölge (destinations.id) kimlikleri
+     * @query salesChannelIds string Virgülle ayrılmış satış kanalı (satis_kanallari.id) kimlikleri; 0 = Site (potential-options salesChannels)
      * @query dateType string islem_tarihi (varsayılan) veya rez_tarihi (giriş tarihi); potential-options dateTypes
      * Rezervasyon listesi ayrı endpoint'te: potential/reservations (aynı filtreler).
      */
@@ -350,6 +355,7 @@ GROUP BY CAST({$resultDay} AS date)";
      * @query endDate string Bitiş tarihi, dahil (YYYY-MM-DD veya DD.MM.YYYY), varsayılan bugün
      * @query villaIds string Virgülle ayrılmış villa (homes.id) kimlikleri
      * @query regionIds string Virgülle ayrılmış bölge (destinations.id) kimlikleri
+     * @query salesChannelIds string Virgülle ayrılmış satış kanalı (satis_kanallari.id) kimlikleri; 0 = Site (potential-options salesChannels)
      * @query dateType string islem_tarihi (varsayılan) veya rez_tarihi (giriş tarihi)
      * @query reservationStatus string Virgülle ayrılmış durumlar (0-6, silinen 5), varsayılan tümü
      */
@@ -372,7 +378,7 @@ GROUP BY CAST({$resultDay} AS date)";
     }
 
     /**
-     * /potential ve /potential/reservations ortak filtreleri: tarih aralığı, tarih tipi, villa/bölge koşulları.
+     * /potential ve /potential/reservations ortak filtreleri: tarih aralığı, tarih tipi, villa/bölge/satış kanalı koşulları.
      *
      * @return array{startDate:string,endDate:string,dateType:string,requestDay:string,resultDay:string,range:array{start:string,end:string},filter:string}
      */
@@ -411,6 +417,10 @@ GROUP BY CAST({$resultDay} AS date)";
       LEFT JOIN destinations rd1 ON rd1.id = rd2.cat
       LEFT JOIN destinations rd0 ON rd0.id = rd1.cat
      WHERE rd2.id IN ({$regionList}) OR rd1.id IN ({$regionList}) OR rd0.id IN ({$regionList}))";
+        }
+        $channelSql = $this->salesChannelSql();
+        if ($channelSql !== '') {
+            $where[] = $channelSql;
         }
 
         return [
@@ -639,6 +649,7 @@ WHERE {$dayColumn} >= {$range['start']} AND {$dayColumn} < {$range['end']}
      * @Get("demand-periods")
      * @query createdStart string Talep oluşturma başlangıcı (YYYY-MM-DD veya DD.MM.YYYY), varsayılan bu yılın başı
      * @query createdEnd string Talep oluşturma bitişi, dahil (YYYY-MM-DD veya DD.MM.YYYY), varsayılan bu yılın sonu
+     * @query salesChannelIds string Virgülle ayrılmış satış kanalı (satis_kanallari.id) kimlikleri; 0 = Site (potential-options salesChannels)
      * @query limit int Dönem listesi uzunluğu (varsayılan 20, en fazla 50)
      */
     public function demandPeriods(): void
@@ -657,10 +668,11 @@ WHERE {$dayColumn} >= {$range['start']} AND {$dayColumn} < {$range['end']}
         $cikis = 'CAST(k.gelecek_tarih AS date)';
         $gece = 'DATEDIFF(day, k.rez_tarihi, k.gelecek_tarih)';
         $lead = "DATEDIFF(day, CAST(k.islem_tarihi AS date), {$giris})";
+        $channelSql = $this->salesChannelSql();
         $base = "FROM kayitlar k
 INNER JOIN dolu d ON d.kayitid = k.id
 WHERE k.islem_tarihi >= {$range['start']} AND k.islem_tarihi < {$range['end']}
-  AND k.gelecek_tarih > k.rez_tarihi";
+  AND k.gelecek_tarih > k.rez_tarihi" . ($channelSql !== '' ? "\n  AND " . $channelSql : '');
 
         // Lead time dağılımı (sabit aralıklar) ve genel ortalama
         $leadRows = $pdo->query("
@@ -878,7 +890,7 @@ SELECT r.i, COUNT(DISTINCT d.emlak) AS dolu_villa
     }
 
     /**
-     * Potansiyel raporu filtreleri: villalar, bölgeler ve tarih tipleri (monthlyperformance/filters ile aynı dateTypes).
+     * Potansiyel raporu filtreleri: villalar, bölgeler, satış kanalları ve tarih tipleri (monthlyperformance/filters ile aynı dateTypes).
      *
      * @Get("potential-options")
      */
@@ -913,6 +925,8 @@ SELECT r.i, COUNT(DISTINCT d.emlak) AS dolu_villa
             ];
         }
 
+        $channelTitles = $this->salesChannelTitles();
+
         $this->response->success([
             'villas' => array_map(function (array $row): array {
                 return [
@@ -923,8 +937,149 @@ SELECT r.i, COUNT(DISTINCT d.emlak) AS dolu_villa
                 ];
             }, $villas),
             'regions' => $regions,
+            'salesChannels' => array_map(function (int $id, string $title): array {
+                return ['id' => $id, 'title' => $title];
+            }, array_keys($channelTitles), $channelTitles),
             'dateTypes' => self::REPORT_DATE_TYPES,
         ]);
+    }
+
+    /**
+     * Satış kanalı (firma) raporu: onaylı (dolu.durum 3) rezervasyonların kayitlar.satis_kanallari_id'ye göre dağılımı.
+     * Tutarlar /potential'daki gerçekleşen ciro gibi rezervasyon kuru ile TL'dir. Kanalı boş olanlar "Site"dir.
+     * channelId yalnızca satış listesini süzer; kanal toplamları her zaman tüm kanalları içerir.
+     *
+     * @Get("sales-by-channel")
+     * @query startDate string Başlangıç tarihi (YYYY-MM-DD veya DD.MM.YYYY)
+     * @query endDate string Bitiş tarihi, dahil (YYYY-MM-DD veya DD.MM.YYYY)
+     * @query dateType string islem_tarihi (varsayılan, onay tarihi) veya rez_tarihi (giriş tarihi)
+     * @query channelId int Listede gösterilecek kanal (channels[].id); verilmezse tümü
+     */
+    public function salesByChannel(): void
+    {
+        $f = $this->potentialFilters();
+        $pdo = $this->db->pdo();
+
+        $titles = $this->salesChannelTitles();
+        $channel = $this->salesChannelExpr($titles);
+        $gece = 'ISNULL(DATEDIFF(day, k.rez_tarihi, k.gelecek_tarih), 0)';
+        $tutar = "ISNULL(TRY_CONVERT(float, dbo.fnTemizle(k.toplam_tutar)), 0) * (CASE WHEN k.doviz = 'tl' THEN 1 ELSE ISNULL(k.kur, 1) END)";
+        $from = 'FROM kayitlar k
+INNER JOIN dolu d ON d.kayitid = k.id';
+        $where = "WHERE {$f['resultDay']} >= {$f['range']['start']} AND {$f['resultDay']} < {$f['range']['end']}
+  AND d.durum = 3{$f['filter']}";
+
+        $channels = [];
+        foreach ($pdo->query("
+SELECT {$channel} AS kanal, COUNT(*) AS satis, SUM({$gece}) AS gece, SUM({$tutar}) AS tutar
+{$from}
+{$where}
+GROUP BY {$channel}
+ORDER BY SUM({$tutar}) DESC")->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $id = (int) $row['kanal'];
+            $channels[] = [
+                'id' => $id,
+                'title' => $titles[$id] ?? '',
+                'sales' => (int) $row['satis'],
+                'nights' => (int) $row['gece'],
+                'amount' => $this->money($row['tutar']),
+            ];
+        }
+
+        $channelId = $this->request->query('channelId');
+        $itemSql = ($channelId === null || trim((string) $channelId) === '') ? '' : "\n  AND {$channel} = " . max(0, (int) $channelId);
+        $limit = self::MAX_CHANNEL_SALES;
+        $rows = $pdo->query("
+SELECT TOP " . ($limit + 1) . "
+    k.id,
+    {$channel} AS kanal,
+    ISNULL(" . $this->homeTitleSql('h', 'h.baslik') . ", '') AS villa,
+    k.musteri,
+    CONVERT(varchar(10), CAST({$f['resultDay']} AS date), 23) AS gun,
+    CONVERT(varchar(10), CAST(k.rez_tarihi AS date), 23) AS giris,
+    CONVERT(varchar(10), CAST(k.gelecek_tarih AS date), 23) AS cikis,
+    {$gece} AS gece,
+    {$tutar} AS tutar
+{$from}
+LEFT JOIN homes h ON h.id = k.evid
+{$where}{$itemSql}
+ORDER BY {$f['resultDay']} DESC, k.id DESC")->fetchAll(PDO::FETCH_ASSOC);
+        $truncated = count($rows) > $limit;
+
+        $this->response->success([
+            'startDate' => $f['startDate'],
+            'endDate' => $f['endDate'],
+            'dateType' => $f['dateType'],
+            'channels' => $channels,
+            'items' => array_map(function (array $row) use ($titles): array {
+                return [
+                    'id' => (int) $row['id'],
+                    'channelId' => (int) $row['kanal'],
+                    'channelTitle' => $titles[(int) $row['kanal']] ?? '',
+                    'villa' => (string) $row['villa'],
+                    'customer' => (string) $row['musteri'],
+                    'date' => (string) $row['gun'],
+                    'checkIn' => (string) $row['giris'],
+                    'checkOut' => (string) $row['cikis'],
+                    'nights' => (int) $row['gece'],
+                    'amount' => $this->money($row['tutar']),
+                ];
+            }, array_slice($rows, 0, $limit)),
+            'meta' => ['limit' => $limit, 'truncated' => $truncated],
+        ]);
+    }
+
+    /**
+     * salesChannelIds parametresi için kayitlar (k) koşulu; filtre yoksa boş.
+     */
+    private function salesChannelSql(): string
+    {
+        $ids = [];
+        foreach (explode(',', (string) $this->request->query('salesChannelIds', '')) as $value) {
+            if (preg_match('/^\d{1,9}$/', trim($value)) === 1) {
+                $ids[] = (int) trim($value);
+            }
+        }
+
+        return $ids ? $this->salesChannelExpr($this->salesChannelTitles()) . ' IN (' . implode(',', array_unique($ids)) . ')' : '';
+    }
+
+    /**
+     * Satış kanalları (id => başlık). Kanalı boş rezervasyon "Site"dir (rezervasyon formu gibi): tabloda "Site" satırı
+     * varsa o, yoksa sanal 0 kaydı eklenir.
+     *
+     * @return array<int,string>
+     */
+    private function salesChannelTitles(): array
+    {
+        $titles = [];
+        foreach ($this->db->pdo()->query('SELECT id, baslik FROM satis_kanallari ORDER BY baslik ASC')->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $titles[(int) $row['id']] = trim((string) $row['baslik']);
+        }
+
+        return $this->siteChannelId($titles) === 0 ? [0 => 'Site'] + $titles : $titles;
+    }
+
+    /** @param array<int,string> $titles */
+    private function siteChannelId(array $titles): int
+    {
+        foreach ($titles as $id => $title) {
+            if (in_array($title, ['Site', 'SİTE', 'SITE', 'site'], true)) {
+                return $id;
+            }
+        }
+
+        return 0;
+    }
+
+    /**
+     * Rezervasyonun satış kanalı (SQL); boş / 0 ise "Site" kanalı.
+     *
+     * @param array<int,string> $titles salesChannelTitles() çıktısı
+     */
+    private function salesChannelExpr(array $titles): string
+    {
+        return 'ISNULL(NULLIF(k.satis_kanallari_id, 0), ' . $this->siteChannelId($titles) . ')';
     }
 
     /**
@@ -1427,6 +1582,7 @@ WHERE k.odeme = {$paymentType}
                 tutar.toplam_tutar * tutar.kur_carpan AS toplam_tutar_tl,
                 tutar.on_odeme * tutar.kur_carpan AS on_odeme_tl,
                 tutar.kar * tutar.kur_carpan AS kar_tl,
+                -- Başka firmanın satışında kazancımız yok: villanın oranına düşülmez
                 COALESCE(NULLIF(TRY_CONVERT(float, k.kazancorani), 0), NULLIF(TRY_CONVERT(float, h.kazancorani), 0), 0) AS kazancorani
             FROM dbo.kayitlar k
             LEFT JOIN dbo.dolu d ON d.kayitid = k.id
@@ -2300,6 +2456,7 @@ WHERE k.odeme = {$paymentType}
                 tutar.toplam_tutar * tutar.kur_carpan AS toplam_tutar_tl,
                 tutar.on_odeme * tutar.kur_carpan AS on_odeme_tl,
                 tutar.kar * tutar.kur_carpan AS kar_tl,
+                -- Başka firmanın satışında kazancımız yok: villanın oranına düşülmez
                 COALESCE(NULLIF(TRY_CONVERT(float, k.kazancorani), 0), NULLIF(TRY_CONVERT(float, h.kazancorani), 0), 0) AS kazancorani
             FROM dbo.kayitlar k
             LEFT JOIN dbo.dolu d ON d.kayitid = k.id
