@@ -882,7 +882,8 @@ WHERE h.id = {$entityId}";
         $extraServices = [];
         $heatingPriceDivisor = !empty($this->app['calculate_heating_price_is_weekly']) ? 7 : 1;
         // Isıtmalı havuz her panelde yok: sezonlar.isitmaFiyat yoksa ısıtma ücreti hesaplanmaz (eski IsitmaVar sabiti).
-        $hasHeating = $this->hasColumn($pdo, 'dbo.sezonlar', 'isitmaFiyat');
+        // Isitma ekstra ucretlerde tutuluyorsa (HeatingExtra) extraPayments'tan gelir; sezonda kalan eski fiyat sayilmaz.
+        $hasHeating = !\App\Support\HeatingExtra::enabled() && $this->hasColumn($pdo, 'dbo.sezonlar', 'isitmaFiyat');
         $heatingOutColumn = $this->hasColumn($pdo, 'dbo.sezonlar', 'isitmaHizmetDisi') ? 'isitmaHizmetDisi' : 'CAST(0 AS int) AS isitmaHizmetDisi';
 
         while ($date <= $last) {

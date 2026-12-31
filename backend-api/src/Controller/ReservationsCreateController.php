@@ -146,6 +146,8 @@ final class ReservationsCreateController extends Controller
         $this->response->success([
             'siteler' => $sites,
             'varsayilanSite' => $sites !== [] ? $sites[0]['id'] : 1,
+            // reservation-update "site" alanını yazabiliyor: Natsisa rezervasyon detayında site seçimini buna göre açar.
+            'siteDegistirilebilir' => $has('site'),
             'ekUcretler' => [
                 'ozellikler' => [
                     'temizlik' => $enabled($extras['cleaning'] ?? [], $has((string) ($extras['cleaning']['amount_column'] ?? ''))),

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Controller;
 
+use App\Support\HeatingExtra;
 use App\Core\HttpException;
 use PDO;
 
@@ -140,6 +141,8 @@ final class KtPriceSettingsController extends Controller
     /**
      * Kiralama Takvimi'ndeki fiyat ve indirimlerin önizlemesi (yazma yapmaz).
      * prices: haftalık fiyatlı dönemler; discounts.incoming: eklenecek, discounts.toDelete: silinecek indirimler.
+     * heating: ısıtması ekstra ücretlerde tutulan sitede (api/config.php IsitmaEkstraUcret) eklenecek / silinecek
+     * ısıtma satırları; ısıtması sezonda tutulan sitede null (o zaman prices[].isitmaFiyat kullanılır).
      *
      * @Get("price-import-preview")
      * @query homesId int required Villa id
@@ -167,6 +170,7 @@ final class KtPriceSettingsController extends Controller
             'prices' => array_values((array) ($price['prices'] ?? [])),
             'currency' => (string) ($price['doviz']['currency'] ?? ''),
             'extraCurrency' => (string) ($price['doviz2']['currency'] ?? ($price['doviz']['currency'] ?? '')),
+            'heating' => HeatingExtra::planView($price['isitmaEkstra'] ?? null),
             'discounts' => [
                 'incoming' => array_values((array) $incoming),
                 'toDelete' => array_values((array) ($discount['toDelete'] ?? [])),

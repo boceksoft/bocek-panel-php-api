@@ -5012,3 +5012,19 @@ ALTER TABLE [dbo].[homes] ADD [kalan_dovizde] bit NOT NULL
     CONSTRAINT [DF_homes_kalan_dovizde] DEFAULT 0;
 END;
 GO
+
+-- Firma Satışları raporunda elle girilen tutar / firma (kt-sales). ReservationId: Kiralama Takvimi rezervasyonu.
+IF SCHEMA_ID(N'KiralamaTakvimi') IS NOT NULL
+    AND OBJECT_ID(N'[KiralamaTakvimi].[FirmSales]', N'U') IS NULL
+BEGIN
+CREATE TABLE [KiralamaTakvimi].[FirmSales] (
+    [ReservationId] int NOT NULL CONSTRAINT [PK_KiralamaTakvimi_FirmSales] PRIMARY KEY,
+    [Amount] decimal(18, 2) NULL,
+    [CurrencyCode] nvarchar(3) NULL,
+    [FirmName] nvarchar(200) NULL,
+    [IsOwn] bit NOT NULL CONSTRAINT [DF_KiralamaTakvimi_FirmSales_IsOwn] DEFAULT 0,
+    [Note] nvarchar(500) NULL,
+    [UpdatedOn] datetime NOT NULL CONSTRAINT [DF_KiralamaTakvimi_FirmSales_UpdatedOn] DEFAULT (GETDATE())
+);
+END;
+GO

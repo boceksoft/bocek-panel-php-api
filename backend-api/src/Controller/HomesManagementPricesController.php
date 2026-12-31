@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Controller;
 
 use App\Core\HttpException;
+use App\Support\HeatingExtra;
 use App\Support\HomesDiscountTypes;
 use PDO;
 
@@ -363,7 +364,8 @@ final class HomesManagementPricesController extends Controller
     {
         $setting = $column === 'isitmaHizmetDisi' ? 'homes_season_heating_off' : 'homes_season_heating';
 
-        return !empty($this->app[$setting]) && isset($seasonColumns[strtolower($column)]);
+        // Isitmasi ekstra ucretlerde tutulan sitede (HeatingExtra) sezona isitma yazilmaz
+        return !HeatingExtra::enabled() && !empty($this->app[$setting]) && isset($seasonColumns[strtolower($column)]);
     }
 
     private function respondWeekendPrices(PDO $pdo, int $homeId, int $siteId): void
@@ -1594,6 +1596,22 @@ final class HomesManagementPricesController extends Controller
             }
             $description = $this->extraPaymentDescription($row, $type);
 
+            // Isitmasi ekstra ucretlerde tutulan site: sezonlara dokunulmaz, Kiralama Takvimi aktarimi gibi
+            // HomesExtraPayments'a (site buradan okur) ve HomesExtraPaymentPrices'a yazilir.
+            if (HeatingExtra::enabled() && HeatingExtra::isType($type['code'], $type['home_column_base'])) {
+                $written = $this->saveHeatingExtra($pdo, $homeId, $row, $type, $value, $currencyId, $priceType, $seasonIds, $startDate, $endDate);
+                if ($written === 0) {
+                    $skipped[] = [
+                        'section' => 'ekstra_ucretler',
+                        'index' => (string) $index,
+                        'reason' => 'Havuz isitma icin tarih araligi zorunlu.',
+                    ];
+                }
+                $updated += $written;
+                $legacyUpdated += $hasLegacyTable ? $written : 0;
+                continue;
+            }
+
             if ($startDate !== '' && $endDate !== '') {
                 // Ayni hizmetin tarihleri cakismaz: yeni aralik eski kayitlarin ustune binerse eskiler kirpilir
                 // (orn. 1-30 Aralik 1000 varken 15 Aralik-31 Ocak 2000 eklenince eski 1-14 Aralik 1000 kalir).
@@ -1696,6 +1714,141 @@ final class HomesManagementPricesController extends Controller
             'legacy_ekstra_ucretler' => $this->legacyExtraPaymentRowsForHome($pdo, $homeId),
             'skipped' => $skipped,
         ];
+    }
+
+    /**
+     * Havuz isitmayi sezona dokunmadan ekstra ucretlere yazar (HeatingExtra::enabled). Tarih gelmediyse secilen
+     * sezonlarin tarihleri kullanilir. Ayni gune iki isitma ucreti dusmesin diye cakisan eski isitma satirlari kirpilir.
+     *
+     * @param array<string,mixed> $row
+     * @param array{id:int,code:string,name:string,home_column_base:string,is_included:int} $type
+     * @param array<int,int> $seasonIds
+     * @return int yazilan aralik sayisi
+     */
+    private function saveHeatingExtra(
+        PDO $pdo,
+        int $homeId,
+        array $row,
+        array $type,
+        float $value,
+        int $currencyId,
+        string $priceType,
+        array $seasonIds,
+        string $startDate,
+        string $endDate
+    ): int {
+        $ranges = [];
+        if ($startDate !== '' && $endDate !== '') {
+            $ranges[] = [$startDate, $endDate];
+        } else {
+            foreach ($seasonIds as $seasonId) {
+                $season = $this->seasonRow($pdo, $homeId, $seasonId);
+                $start = $this->normalizeDate($season['tarih1'] ?? '');
+                $end = $this->normalizeDate($season['tarih2'] ?? '');
+                if ($start !== '' && $end !== '') {
+                    $ranges[] = [$start, $end];
+                }
+            }
+        }
+        if ($ranges === []) {
+            return 0;
+        }
+
+        // Site sadece gecelik / konaklama boyu bilir
+        if ($priceType === 'haftalik' || $priceType === 'aylik') {
+            $value = round($value / ($priceType === 'haftalik' ? 7 : 30));
+        }
+        if ($priceType !== 'konaklama' && $priceType !== 'tekseferlik') {
+            $priceType = 'gunluk';
+        }
+
+        // Ad hep tipin adi: takvimden gelen satirlarla ayni gorunur
+        $name = $type['name'] !== '' ? $type['name'] : 'Havuz Isıtma';
+        $row['title'] = $name;
+        $hasLegacyTable = $this->tableExists($pdo, 'dbo', 'HomesExtraPayments');
+        $this->updateExtraPaymentTypeIncluded($pdo, $type['id'], $row);
+
+        foreach ($ranges as $range) {
+            [$start, $end] = $range;
+            foreach ($this->heatingTypeIds($pdo, $type['id']) as $typeId) {
+                $this->trimOverlappingExtraPaymentPrices($pdo, $homeId, $typeId, $start, $end);
+            }
+            $this->insertExtraPaymentRangeRow($pdo, $homeId, $type['id'], $start, $end, $value, $currencyId, $priceType, $name, $row);
+
+            if ($hasLegacyTable) {
+                $this->trimOverlappingLegacyHeating($pdo, $homeId, $name, $start, $end);
+                $legacy = $this->upsertLegacyExtraPayment($pdo, $homeId, $row, $type, $start, $end, $value, $currencyId, $priceType, $name);
+                foreach (HeatingExtra::translatedTitles() as $column => $title) {
+                    if ((int) ($legacy['extraPaymentId'] ?? 0) > 0 && $this->columnExists($pdo, 'dbo', 'HomesExtraPayments', $column)) {
+                        $pdo->prepare("UPDATE dbo.HomesExtraPayments SET [{$column}] = :title WHERE id = :id")
+                            ->execute([':title' => $title, ':id' => (int) $legacy['extraPaymentId']]);
+                    }
+                }
+            }
+        }
+
+        return count($ranges);
+    }
+
+    /**
+     * Isitma sayilan tum ek ucret tipleri (eski "Havuz Isitma Ucreti" gibi ayri acilmis tipler dahil).
+     *
+     * @return array<int,int>
+     */
+    private function heatingTypeIds(PDO $pdo, int $typeId): array
+    {
+        $ids = [$typeId];
+        $rows = $pdo->query('SELECT ExtraPaymentTypeId AS id, Name AS name FROM dbo.HomesExtraPaymentTypes')->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rows as $typeRow) {
+            if (HeatingExtra::isTitle((string) $typeRow['name'])) {
+                $ids[] = (int) $typeRow['id'];
+            }
+        }
+
+        return array_values(array_unique($ids));
+    }
+
+    /** HomesExtraPayments'ta aralikla cakisan isitma satirlarini kirpar (trimOverlappingExtraPaymentPrices ile ayni kural). */
+    private function trimOverlappingLegacyHeating(PDO $pdo, int $homeId, string $name, string $startDate, string $endDate): void
+    {
+        $stmt = $pdo->prepare(
+            'SELECT *, CASE WHEN start_date < CONVERT(date, :s1, 104) THEN 1 ELSE 0 END AS leftOut,
+                    CASE WHEN end_date > CONVERT(date, :e1, 104) THEN 1 ELSE 0 END AS rightOut
+             FROM dbo.HomesExtraPayments
+             WHERE homesId = :homeId AND start_date <= CONVERT(date, :e2, 104) AND end_date >= CONVERT(date, :s2, 104)'
+        );
+        $stmt->execute([':homeId' => $homeId, ':s1' => $startDate, ':e1' => $endDate, ':s2' => $startDate, ':e2' => $endDate]);
+
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $old) {
+            $title = trim((string) ($old['title'] ?? ''));
+            if ($title !== $name && !HeatingExtra::isTitle($title)) {
+                continue;
+            }
+            $id = (int) $old['id'];
+            $leftOut = (int) $old['leftOut'] === 1;
+            $rightOut = (int) $old['rightOut'] === 1;
+
+            if (!$leftOut && !$rightOut) {
+                $this->deleteLegacyExtraPaymentById($pdo, $id);
+                continue;
+            }
+            if ($leftOut && $rightOut) {
+                // Sag parca: diger tum kolonlariyla (dil basliklari, KtKaynak ...) kopyalanir
+                unset($old['id'], $old['leftOut'], $old['rightOut'], $old['start_date']);
+                $columns = '[' . implode('], [', array_keys($old)) . ']';
+                $pdo->prepare(
+                    "INSERT INTO dbo.HomesExtraPayments (start_date, {$columns})
+                     SELECT DATEADD(day, 1, CONVERT(date, :endDate, 104)), {$columns} FROM dbo.HomesExtraPayments WHERE id = :id"
+                )->execute([':endDate' => $endDate, ':id' => $id]);
+            }
+            if ($leftOut) {
+                $pdo->prepare('UPDATE dbo.HomesExtraPayments SET end_date = DATEADD(day, -1, CONVERT(date, :startDate, 104)) WHERE id = :id')
+                    ->execute([':startDate' => $startDate, ':id' => $id]);
+            } else {
+                $pdo->prepare('UPDATE dbo.HomesExtraPayments SET start_date = DATEADD(day, 1, CONVERT(date, :endDate, 104)) WHERE id = :id')
+                    ->execute([':endDate' => $endDate, ':id' => $id]);
+            }
+        }
     }
 
     /**
@@ -2563,7 +2716,7 @@ final class HomesManagementPricesController extends Controller
             ? 'ep.ChargeNightLimit' : 'CAST(NULL AS int)';
 
         foreach (['temizlik' => 'temizlikFiyat', 'isitma' => 'isitmaFiyat'] as $base => $column) {
-            if (!isset($seasonColumns[strtolower($column)])) {
+            if (!isset($seasonColumns[strtolower($column)]) || ($base === 'isitma' && HeatingExtra::enabled())) {
                 continue;
             }
             $stmt = $pdo->prepare(

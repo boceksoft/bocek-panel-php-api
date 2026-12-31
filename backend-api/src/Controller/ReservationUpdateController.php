@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Controller;
 
 use App\Core\HttpException;
+use App\Support\LegacySql;
 use App\Support\ReservationDiscountModel;
 use App\Support\ReservationPoolColumns;
 use PDO;
@@ -30,10 +31,13 @@ use PDO;
  * yapılmaz). tutar (int, ödeme sayfası) = tur 1 ise ön ödeme, değilse toplam.
  *
  * Kolon adları reservationdetail ile aynı ayarlardan gelir (reservation_extras, reservation_discount); sitede olmayan
- * kolon yazılmaz. Her kayıt kullanici_log_kaydi'na değişen alanlarla (eski -> yeni) yazılır.
+ * kolon yazılmaz. Site değişince (site) sadece kayitlar.site yazılır: tutar, döviz, kur ve oranlar yeniden hesaplanmaz,
+ * bildirim gitmez. Her kayıt kullanici_log_kaydi'na değişen alanlarla (eski -> yeni) yazılır.
  */
 final class ReservationUpdateController extends Controller
 {
+    use LegacySql;
+
     /** doviz kodları: frontend (ISO) ya da panel adı -> panel adı. */
     private const CURRENCIES = [
         'tl' => 'tl', 'try' => 'tl',
@@ -85,6 +89,7 @@ final class ReservationUpdateController extends Controller
      * @body cocuk int Çocuk sayısı
      * @body bebek int Bebek sayısı
      * @body satisKanaliId int Satış kanalı (satis_kanallari.id; boş/0 = yok)
+     * @body site int Rezervasyonun sitesi (sites.id); tutarlara dokunmaz
      * @body gorevli string Görevli
      * @body doviz string tl|dolar|euro|pound (ya da TRY|USD|EUR|GBP)
      * @body tur int 1 Ön ödeme, 2 Tamamı
@@ -134,6 +139,7 @@ final class ReservationUpdateController extends Controller
         $kayitlar = $this->columns($pdo, 'dbo.kayitlar');
         $set = [];      // kolon => değer (kayitlar)
         $labels = [];   // kolon => log etiketi
+        $logText = [];  // kolon => [eski, yeni] log metni (ham değer yerine)
         $doluSet = [];  // kolon => değer (dolu)
 
         // ------------------------------------------------------------ tarihler
@@ -211,6 +217,29 @@ final class ReservationUpdateController extends Controller
             $set['satis_kanallari_id'] = $channel > 0 ? $channel : null;
             $labels['satis_kanallari_id'] = 'Satış kanalı';
         }
+        // Site (kayitlar.site): belge, şablon, banka ve linklerin dili / sitesi buradan okunur.
+        $siteId = (int) ($reservation['site'] ?? 0);
+        if (array_key_exists('site', $body)) {
+            if (!isset($kayitlar['site'])) {
+                throw new HttpException('Bu panelde rezervasyonun sitesi değiştirilemez.', 'VALIDATION', 422);
+            }
+            $siteNames = [];
+            foreach ($this->sites($pdo) as $row) {
+                $siteNames[$row['id']] = $row['site'] . ($row['kisa'] !== '' ? ' (' . $row['kisa'] . ')' : '');
+            }
+            $newSite = filter_var($body['site'], FILTER_VALIDATE_INT);
+            if ($newSite === false || !isset($siteNames[$newSite])) {
+                throw new HttpException('Seçilen site bulunamadı.', 'VALIDATION', 422);
+            }
+            $siteColumn = $kayitlar['site']['name'];
+            $set[$siteColumn] = $newSite;
+            $labels[$siteColumn] = 'Site';
+            $logText[$siteColumn] = [$siteNames[$siteId] ?? ($siteId > 0 ? 'Site ' . $siteId : ''), $siteNames[$newSite]];
+            $siteId = $newSite;
+        }
+        // Sadece site değişiyorsa aşağıdaki liste fiyatı düzeltmesi de çalışmaz.
+        $siteOnly = array_key_exists('site', $body)
+            && array_diff(array_keys($body), ['id', 'site', 'islem_kodu', 'kullanici_id', 'natsisa_kullanici_id', 'kullanici_adi']) === [];
         if (array_key_exists('gorevli', $body)) {
             $set['gorevli'] = $this->fit($kayitlar, 'gorevli', $this->text($body['gorevli']), 'Görevli');
             $labels['gorevli'] = 'Görevli';
@@ -305,7 +334,7 @@ final class ReservationUpdateController extends Controller
                 return $this->column($kayitlar, $name) !== '';
             }
         );
-        $siteTwo = (int) ($reservation['site'] ?? 0) === 2;
+        $siteTwo = $siteId === 2;
         $included = $siteTwo ? 'Included Price' : 'Fiyata Dahil';
         $free = $siteTwo ? 'Free' : 'Ücretsiz';
 
@@ -348,7 +377,7 @@ final class ReservationUpdateController extends Controller
         $oldPriceCol = (string) $discount['old_price_column'];
         $listCol = $this->column($kayitlar, $oldPriceCol);
         $listPriceNow = $finalMoney[$oldPriceCol] ?? null;
-        if ($listCol !== '' && $total !== null && $total > 0 && $listPriceNow !== null && $listPriceNow > 0 && $listPriceNow < $total) {
+        if (!$siteOnly && $listCol !== '' && $total !== null && $total > 0 && $listPriceNow !== null && $listPriceNow > 0 && $listPriceNow < $total) {
             $set[$listCol] = $this->formatMoney($total, $currency);
             $labels[$listCol] = 'Liste fiyatı';
             $finalMoney[$oldPriceCol] = $total;
@@ -516,7 +545,11 @@ final class ReservationUpdateController extends Controller
                 unset($set[$column]);
                 continue;
             }
-            $changes[] = ['alan' => $labels[$column] ?? $column, 'eski' => $before, 'yeni' => $after];
+            $changes[] = [
+                'alan' => $labels[$column] ?? $column,
+                'eski' => $logText[$column][0] ?? $before,
+                'yeni' => $logText[$column][1] ?? $after,
+            ];
         }
         // ------------------------------------------------------------ ek ücretler (Reservation.ReservationExtraPayments)
         $extraOps = $this->extraPaymentOps($pdo, $id, $body, $currency, $currencyChanged);
