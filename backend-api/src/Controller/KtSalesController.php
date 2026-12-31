@@ -227,7 +227,13 @@ final class KtSalesController extends Controller
             $items[] = $this->withCommission($item, $saved);
         }
 
-        $this->response->success(['items' => $items]);
+        $this->response->success([
+            'items' => $items,
+            // Villa seçici: satışı olmasa da yöneticisi olduğumuz takvimlere bağlı bütün villalar
+            'villas' => array_values(array_map(function (array $home): array {
+                return ['homesId' => $home['homesId'], 'name' => $home['name']];
+            }, $homes)),
+        ]);
     }
 
     /**
